@@ -325,4 +325,23 @@ describe('OpenwaClient', () => {
     expect(err).toBeInstanceOf(OpenwaError)
     expect(err.status).toBe(404)
   })
+
+  it('request that exceeds the timeout throws OpenwaError status 0', async () => {
+    const fetchImpl = ((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+      })) as unknown as typeof fetch
+    const client = createOpenwaClient({ baseUrl: BASE, apiKey: 'k', fetchImpl, timeoutMs: 20 })
+    const err = await client.startSession('s1').catch((e) => e)
+    expect(err).toBeInstanceOf(OpenwaError)
+    expect(err.status).toBe(0)
+    expect(err.message).toMatch(/timed out/i)
+  })
+
+  it('2xx with non-JSON body throws OpenwaError', async () => {
+    const { client } = clientWith(200, '<html>not json</html>')
+    const err = await client.createSession('x').catch((e) => e)
+    expect(err).toBeInstanceOf(OpenwaError)
+    expect(err.status).toBe(200)
+  })
 })

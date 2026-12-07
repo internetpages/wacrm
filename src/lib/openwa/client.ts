@@ -95,7 +95,12 @@ function parseContentDispositionFilename(header: string | null): string | undefi
   return name || undefined
 }
 
-export function createOpenwaClient(opts: { baseUrl?: string; apiKey?: string; fetchImpl?: typeof fetch } = {}): OpenwaClient {
+export const OPENWA_DEFAULT_TIMEOUT_MS = 15_000
+
+export function createOpenwaClient(
+  opts: { baseUrl?: string; apiKey?: string; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): OpenwaClient {
+  const timeoutMs = opts.timeoutMs ?? OPENWA_DEFAULT_TIMEOUT_MS
   const baseUrl = (opts.baseUrl ?? process.env.OPENWA_BASE_URL ?? '').trim().replace(/\/+$/, '')
   const apiKey = (opts.apiKey ?? process.env.OPENWA_API_KEY ?? '').trim()
   if (!baseUrl) throw new Error('OPENWA_BASE_URL is not configured')
@@ -110,10 +115,14 @@ export function createOpenwaClient(opts: { baseUrl?: string; apiKey?: string; fe
       body = JSON.stringify(options.body)
     }
 
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
     let res: Response
     try {
-      res = await doFetch(`${baseUrl}${path}`, { method, headers, body })
+      res = await doFetch(`${baseUrl}${path}`, { method, headers, body, signal: timeoutSignal })
     } catch (err) {
+      if (timeoutSignal.aborted) {
+        throw new OpenwaError(`OpenWA gateway timed out after ${timeoutMs}ms`, 0)
+      }
       throw new OpenwaError(`OpenWA request failed: ${err instanceof Error ? err.message : String(err)}`, 0)
     }
 
@@ -134,7 +143,11 @@ export function createOpenwaClient(opts: { baseUrl?: string; apiKey?: string; fe
   async function json<T>(method: string, path: string, options?: RequestOptions): Promise<T> {
     const res = await send(method, path, options)
     const text = await res.text()
-    return (text ? JSON.parse(text) : {}) as T
+    try {
+      return (text ? JSON.parse(text) : {}) as T
+    } catch {
+      throw new OpenwaError('OpenWA returned a non-JSON response', res.status)
+    }
   }
 
   async function empty(method: string, path: string, options?: RequestOptions): Promise<void> {
