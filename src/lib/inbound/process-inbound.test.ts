@@ -31,16 +31,38 @@ const UNIQUE: Record<string, string[][]> = {
   ],
   conversations: [['account_id', 'contact_id']],
   messages: [['conversation_id', 'message_id']],
+  message_reactions: [['message_id', 'actor_type', 'actor_id']],
 }
 
-function conflicts(table: string, row: Row, ignoreId?: unknown): boolean {
-  return (UNIQUE[table] ?? []).some((cols) =>
-    (h.tables[table] ?? []).some(
+function conflicting(table: string, row: Row, ignoreId?: unknown): Row | undefined {
+  for (const cols of UNIQUE[table] ?? []) {
+    const hit = (h.tables[table] ?? []).find(
       (existing) =>
         existing.id !== ignoreId &&
         cols.every((c) => row[c] != null && existing[c] === row[c]),
-    ),
-  )
+    )
+    if (hit) return hit
+  }
+  return undefined
+}
+
+function conflicts(table: string, row: Row, ignoreId?: unknown): boolean {
+  return conflicting(table, row, ignoreId) !== undefined
+}
+
+/**
+ * Read a column, following PostgREST's embedded-resource syntax: a
+ * `conversations.account_id` filter on `messages` reads `account_id` off
+ * the conversations row the message's `conversation_id` points at.
+ */
+function readColumn(r: Row, col: string): unknown {
+  const dot = col.indexOf('.')
+  if (dot < 0) return r[col]
+  const relation = col.slice(0, dot)
+  const field = col.slice(dot + 1)
+  const fk = `${relation.replace(/s$/, '')}_id`
+  const related = (h.tables[relation] ?? []).find((x) => x.id === r[fk])
+  return related ? related[field] : undefined
 }
 
 const UNIQUE_VIOLATION = { code: '23505', message: 'duplicate key value' }
@@ -80,7 +102,7 @@ class Query {
     return this
   }
   eq(col: string, val: unknown) {
-    this.filters.push((r) => r[col] === val)
+    this.filters.push((r) => readColumn(r, col) === val)
     return this
   }
   is(col: string, val: unknown) {
@@ -114,9 +136,15 @@ class Query {
       case 'insert':
       case 'upsert': {
         const row: Row = { id: `${this.table}-${++h.nextId}`, ...this.payload }
-        if (conflicts(this.table, row)) {
+        const existing = conflicting(this.table, row)
+        if (existing) {
           if (this.op === 'upsert' && this.upsertOptions.ignoreDuplicates) {
             return { data: [], error: null }
+          }
+          if (this.op === 'upsert') {
+            // ON CONFLICT DO UPDATE: merge into the existing row.
+            Object.assign(existing, this.payload)
+            return { data: [existing], error: null }
           }
           return { data: null, error: UNIQUE_VIOLATION }
         }
@@ -203,7 +231,7 @@ vi.mock('@/lib/whatsapp/broadcast-recipient-webhook', () => ({
   flagBroadcastReply: h.flagBroadcastReply,
 }))
 
-import { processInbound } from './process-inbound'
+import { applyReaction, processInbound } from './process-inbound'
 import type { InboundMessage, ParsedContent } from './types'
 
 const CTX = { accountId: 'acc-1', configOwnerUserId: 'user-1' }
@@ -330,5 +358,87 @@ describe('processInbound: content resolver', () => {
     })
     expect(result?.conversationId).toBe(h.tables.conversations[0].id)
     expect(h.tables.messages[0]).toMatchObject({ content_text: 'resolved' })
+  })
+})
+
+describe('applyReaction', () => {
+  // Two contacts in acc-1 and one in acc-2, each with a conversation that
+  // holds a message under the SAME external id — the lookup must pick the
+  // reacting contact's own message.
+  beforeEach(() => {
+    h.tables.conversations = [
+      { id: 'conv-a', account_id: 'acc-1', contact_id: 'contact-a' },
+      { id: 'conv-b', account_id: 'acc-1', contact_id: 'contact-b' },
+      { id: 'conv-x', account_id: 'acc-2', contact_id: 'contact-a' },
+    ]
+    h.tables.messages = [
+      { id: 'msg-b', conversation_id: 'conv-b', message_id: 'wamid.T' },
+      { id: 'msg-x', conversation_id: 'conv-x', message_id: 'wamid.T' },
+      { id: 'msg-a', conversation_id: 'conv-a', message_id: 'wamid.T' },
+    ]
+    h.tables.message_reactions = []
+  })
+
+  it('upserts the contact reaction on its own target message', async () => {
+    await applyReaction('acc-1', 'wamid.T', '👍', 'contact-a')
+
+    expect(h.tables.message_reactions).toEqual([
+      {
+        id: expect.any(String),
+        message_id: 'msg-a',
+        conversation_id: 'conv-a',
+        actor_type: 'customer',
+        actor_id: 'contact-a',
+        emoji: '👍',
+      },
+    ])
+
+    // A changed reaction replaces the old one rather than adding a row.
+    await applyReaction('acc-1', 'wamid.T', '❤️', 'contact-a')
+    expect(h.tables.message_reactions).toHaveLength(1)
+    expect(h.tables.message_reactions[0]).toMatchObject({ emoji: '❤️' })
+  })
+
+  it('removes the contact reaction when the emoji is empty', async () => {
+    h.tables.message_reactions = [
+      { id: 'r-a', message_id: 'msg-a', conversation_id: 'conv-a', actor_type: 'customer', actor_id: 'contact-a', emoji: '👍' },
+      { id: 'r-b', message_id: 'msg-b', conversation_id: 'conv-b', actor_type: 'customer', actor_id: 'contact-b', emoji: '👍' },
+    ]
+
+    await applyReaction('acc-1', 'wamid.T', '', 'contact-a')
+
+    expect(h.tables.message_reactions.map((r) => r.id)).toEqual(['r-b'])
+  })
+
+  it('is a no-op when the target message is unknown', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await expect(
+      applyReaction('acc-1', 'wamid.NEVER_SEEN', '👍', 'contact-a'),
+    ).resolves.toBeUndefined()
+
+    expect(h.tables.message_reactions).toEqual([])
+    expect(warn).toHaveBeenCalledWith(
+      '[webhook] reaction target message not found; skipping',
+      'wamid.NEVER_SEEN',
+    )
+    warn.mockRestore()
+  })
+
+  it("never matches another contact's or another account's message", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // contact-c has no conversation holding wamid.T in acc-1; msg-b
+    // (contact-b, acc-1) and msg-x (contact-a, acc-2) carry the same id.
+    await applyReaction('acc-1', 'wamid.T', '👍', 'contact-c')
+    expect(h.tables.message_reactions).toEqual([])
+
+    // contact-a in acc-2 reaches only its acc-2 message.
+    await applyReaction('acc-2', 'wamid.T', '👍', 'contact-a')
+    expect(h.tables.message_reactions).toHaveLength(1)
+    expect(h.tables.message_reactions[0]).toMatchObject({
+      message_id: 'msg-x',
+      conversation_id: 'conv-x',
+    })
+    warn.mockRestore()
   })
 })
