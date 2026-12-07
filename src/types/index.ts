@@ -112,6 +112,9 @@ export interface Contact {
   wa_user_id?: string | null;
   /** Portfolio-level BSUID. Reference only — never a lookup key. */
   wa_parent_user_id?: string | null;
+  /** WhatsApp LID reported by the OpenWA channel when no phone number
+   *  is exposed (migration 061). Unique per account. */
+  wa_lid?: string | null;
   /** WhatsApp username without the leading @. Display only: usernames
    *  are user-changeable, so they must never key a contact. */
   wa_username?: string | null;
@@ -294,12 +297,22 @@ export interface MessageReaction {
   created_at: string;
 }
 
+/** Which transport an account's WhatsApp number uses (migration 061). */
+export type WhatsAppChannel = 'meta' | 'openwa';
+
 export interface WhatsAppConfig {
   id: string;
   user_id: string;
-  phone_number_id: string;
+  /** Which transport this row uses. Defaults to 'meta' in the DB. */
+  channel: WhatsAppChannel;
+  /** Null on an OpenWA row; always set on a 'meta' row. */
+  phone_number_id: string | null;
   waba_id?: string;
-  access_token: string;
+  /** Null on an OpenWA row; always set on a 'meta' row. */
+  access_token: string | null;
+  openwa_session_id?: string | null;
+  openwa_status?: string | null;
+  openwa_phone?: string | null;
   verify_token?: string;
   status: 'connected' | 'disconnected';
   connected_at?: string;

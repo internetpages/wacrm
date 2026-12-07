@@ -14,6 +14,9 @@ const tablesWithoutDomainData = new Set([
   "account_invitations",
   "member_presence",
   "pending_message_statuses",
+  // Transient menu state, one row per conversation (061); conversations
+  // are already checked, and the row cascades away with them.
+  "openwa_menu_prompts",
 ]);
 
 function accountScopedTables(): Set<string> {

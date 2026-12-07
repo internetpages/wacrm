@@ -163,6 +163,42 @@ BEGIN
     RAISE EXCEPTION 'anon can execute dashboard_overview — migration 059 grants are wrong';
   END IF;
 
+  -- 061 (OpenWA channel). Every statement is guarded, so a typo'd name
+  -- would apply as a silent no-op; the secrets tables must also stay
+  -- closed to members (RLS on, no policies).
+  IF (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'whatsapp_config'
+      AND column_name IN ('channel', 'openwa_session_id', 'openwa_webhook_id',
+                          'openwa_status', 'openwa_phone')
+  ) <> 5 THEN
+    RAISE EXCEPTION 'whatsapp_config OpenWA columns are missing — migration 061 did not apply';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'whatsapp_config_meta_credentials_check'
+  ) THEN
+    RAISE EXCEPTION 'whatsapp_config_meta_credentials_check is missing — migration 061 did not apply';
+  END IF;
+  IF to_regclass('public.idx_contacts_account_wa_lid') IS NULL THEN
+    RAISE EXCEPTION 'idx_contacts_account_wa_lid is missing — migration 061 did not apply';
+  END IF;
+  IF to_regclass('public.openwa_session_secrets') IS NULL
+     OR to_regclass('public.openwa_menu_prompts') IS NULL THEN
+    RAISE EXCEPTION 'openwa_session_secrets / openwa_menu_prompts are missing — migration 061 did not apply';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('openwa_session_secrets', 'openwa_menu_prompts')
+  ) OR EXISTS (
+    SELECT 1 FROM pg_class
+    WHERE oid IN ('public.openwa_session_secrets'::regclass, 'public.openwa_menu_prompts'::regclass)
+      AND NOT relrowsecurity
+  ) THEN
+    RAISE EXCEPTION 'OpenWA service-only tables must have RLS enabled and no policies — migration 061';
+  END IF;
+
   RAISE NOTICE 'schema verification passed';
 END
 $$;
