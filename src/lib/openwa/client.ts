@@ -107,12 +107,18 @@ export function createOpenwaClient(
   if (!apiKey) throw new Error('OPENWA_API_KEY is not configured')
   const doFetch: typeof fetch = opts.fetchImpl ?? ((input, init) => fetch(input, init))
 
-  async function send(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
-    const headers: Record<string, string> = { 'X-API-Key': apiKey, ...options.headers }
+  async function send<T>(
+    method: string,
+    path: string,
+    options: RequestOptions | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
+    const opt: RequestOptions = options ?? {}
+    const headers: Record<string, string> = { 'X-API-Key': apiKey, ...opt.headers }
     let body: string | undefined
-    if (options.body !== undefined) {
+    if (opt.body !== undefined) {
       headers['Content-Type'] = 'application/json'
-      body = JSON.stringify(options.body)
+      body = JSON.stringify(opt.body)
     }
 
     const timeoutSignal = AbortSignal.timeout(timeoutMs)
@@ -137,22 +143,34 @@ export function createOpenwaClient(
       const { message, code } = describeError(parsed, `OpenWA request failed with status ${res.status}`)
       throw new OpenwaError(message, res.status, code)
     }
-    return res
-  }
-
-  async function json<T>(method: string, path: string, options?: RequestOptions): Promise<T> {
-    const res = await send(method, path, options)
-    const text = await res.text()
+    // The timeout signal also governs the body read, so map an abort (or any
+    // read failure) there to OpenwaError status 0 as well.
     try {
-      return (text ? JSON.parse(text) : {}) as T
-    } catch {
-      throw new OpenwaError('OpenWA returned a non-JSON response', res.status)
+      return await read(res)
+    } catch (err) {
+      if (err instanceof OpenwaError) throw err
+      if (timeoutSignal.aborted) {
+        throw new OpenwaError(`OpenWA gateway timed out after ${timeoutMs}ms`, 0)
+      }
+      throw new OpenwaError(`OpenWA response read failed: ${err instanceof Error ? err.message : String(err)}`, 0)
     }
   }
 
+  async function json<T>(method: string, path: string, options?: RequestOptions): Promise<T> {
+    return send(method, path, options, async (res) => {
+      const text = await res.text()
+      try {
+        return (text ? JSON.parse(text) : {}) as T
+      } catch {
+        throw new OpenwaError('OpenWA returned a non-JSON response', res.status)
+      }
+    })
+  }
+
   async function empty(method: string, path: string, options?: RequestOptions): Promise<void> {
-    const res = await send(method, path, options)
-    await res.arrayBuffer().catch(() => undefined)
+    await send(method, path, options, async (res) => {
+      await res.arrayBuffer()
+    })
   }
 
   const session = (id: string) => `/api/sessions/${encodeURIComponent(id)}`
@@ -239,14 +257,17 @@ export function createOpenwaClient(
 
     async getMessageMedia(id, chatId, messageId) {
       // GET .../messages/:chatId/:messageId/media serves raw bytes (not JSON).
-      const res = await send(
+      return send(
         'GET',
         `${session(id)}/messages/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}/media`,
+        {},
+        async (res) => {
+          const bytes = Buffer.from(await res.arrayBuffer())
+          const mimetype = (res.headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim().toLowerCase()
+          const filename = parseContentDispositionFilename(res.headers.get('content-disposition'))
+          return { mimetype, data: bytes.toString('base64'), ...(filename ? { filename } : {}) }
+        },
       )
-      const bytes = Buffer.from(await res.arrayBuffer())
-      const mimetype = (res.headers.get('content-type') ?? 'application/octet-stream').split(';')[0].trim().toLowerCase()
-      const filename = parseContentDispositionFilename(res.headers.get('content-disposition'))
-      return { mimetype, data: bytes.toString('base64'), ...(filename ? { filename } : {}) }
     },
 
     async sendBulk(id, args) {

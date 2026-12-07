@@ -338,6 +338,22 @@ describe('OpenwaClient', () => {
     expect(err.message).toMatch(/timed out/i)
   })
 
+  it('a stall during the body read throws OpenwaError status 0', async () => {
+    const fetchImpl = ((_url: string, init?: RequestInit) => {
+      const body = new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal!.reason))
+        },
+      })
+      return Promise.resolve(new Response(body, { status: 200 }))
+    }) as unknown as typeof fetch
+    const client = createOpenwaClient({ baseUrl: BASE, apiKey: 'k', fetchImpl, timeoutMs: 20 })
+    const err = await client.createSession('x').catch((e) => e)
+    expect(err).toBeInstanceOf(OpenwaError)
+    expect(err.status).toBe(0)
+    expect(err.message).toMatch(/timed out/i)
+  })
+
   it('2xx with non-JSON body throws OpenwaError', async () => {
     const { client } = clientWith(200, '<html>not json</html>')
     const err = await client.createSession('x').catch((e) => e)

@@ -58,8 +58,9 @@ export async function openwaSendInteractive(
   a: Base & { conversationId: string; payload: InteractiveMessagePayload },
 ): Promise<{ messageId: string; contentText: string }> {
   const { text, options } = renderNumberedMenu(a.payload)
-  const messageId = await openwaSendText(db, { accountId: a.accountId, contact: a.contact, text, client: a.client })
-  // openwa_menu_prompts is service-role only (RLS, no policies).
+  // Upsert BEFORE sending so the reply matcher can never miss a prompt for a
+  // delivered menu; a stale row after a failed send is overwritten by the next
+  // send. openwa_menu_prompts is service-role only (RLS, no policies).
   const { error } = await supabaseAdmin()
     .from('openwa_menu_prompts')
     .upsert(
@@ -72,6 +73,7 @@ export async function openwaSendInteractive(
       { onConflict: 'conversation_id' },
     )
   if (error) throw new Error(`Failed to store menu prompt: ${error.message}`)
+  const messageId = await openwaSendText(db, { accountId: a.accountId, contact: a.contact, text, client: a.client })
   return { messageId, contentText: text }
 }
 

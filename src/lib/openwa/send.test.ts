@@ -97,6 +97,18 @@ describe('openwa senders', () => {
     )
   })
 
+  it('menu prompt upsert failure is surfaced before anything is sent', async () => {
+    const client = fakeClient()
+    upsert.mockResolvedValueOnce({ error: { message: 'rls denied' } } as never)
+    await expect(
+      openwaSendInteractive(fakeDb(ready), {
+        accountId: 'acc', conversationId: 'conv-1', contact, client,
+        payload: { kind: 'buttons', body: 'Hi', buttons: [{ id: 'a', title: 'Sales' }] },
+      }),
+    ).rejects.toThrow(/rls denied/)
+    expect(client.sendText).not.toHaveBeenCalled()
+  })
+
   it('openwaSendReaction calls react', async () => {
     const client = fakeClient()
     await openwaSendReaction(fakeDb(ready), { accountId: 'acc', contact, externalMessageId: 'm1', emoji: '👍', client })

@@ -17,13 +17,13 @@ describe('renderNumberedMenu', () => {
     const r = renderNumberedMenu({
       kind: 'list',
       body: 'Pick',
-      buttonLabel: 'Open',
+      button_label: 'Open',
       footer: 'Thanks',
       sections: [
         { title: 'S1', rows: [{ id: 'r1', title: 'One' }] },
         { rows: [{ id: 'r2', title: 'Two' }, { id: 'r3', title: 'Three' }] },
       ],
-    } as never)
+    })
     expect(r.text).toBe('Pick\n\n1. One\n2. Two\n3. Three\n\nThanks')
     expect(r.options.map((o) => o.id)).toEqual(['r1', 'r2', 'r3'])
   })
