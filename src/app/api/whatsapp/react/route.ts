@@ -3,6 +3,8 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
+import { getAccountChannel, OpenwaNotConnectedError } from '@/lib/openwa/account';
+import { openwaSendReaction } from '@/lib/openwa/send';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -73,7 +75,7 @@ export async function POST(request: Request) {
 
     const { data: conversation, error: convError } = await supabase
       .from('conversations')
-      .select('id, account_id, contact:contacts(phone, wa_user_id)')
+      .select('id, account_id, contact:contacts(phone, wa_user_id, wa_lid)')
       .eq('id', targetMessage.conversation_id)
       .eq('account_id', accountId)
       .maybeSingle();
@@ -88,48 +90,80 @@ export async function POST(request: Request) {
     const contact = Array.isArray(conversation.contact)
       ? conversation.contact[0]
       : conversation.contact;
-    // Phone number, or the business-scoped user ID for a contact Meta
-    // never gave us a number for (issue #519).
-    const sendTarget = resolveContactSendTarget(contact);
-    if (!sendTarget) {
-      return NextResponse.json(
-        { error: t('react.contactNoPhone') },
-        { status: 400 },
-      );
-    }
 
-    // WhatsApp config + access token. Account-scoped post-multi-user.
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('phone_number_id, access_token')
-      .eq('account_id', accountId)
-      .single();
+    if ((await getAccountChannel(supabase, accountId)) === 'openwa') {
+      // OpenWA reacts by the stored OpenWA message id, in the contact's chat.
+      if (!contact?.phone && !contact?.wa_lid) {
+        return NextResponse.json(
+          { error: t('react.contactNoPhone') },
+          { status: 400 },
+        );
+      }
+      try {
+        await openwaSendReaction(supabase, {
+          accountId,
+          contact: { phone: contact.phone ?? null, wa_lid: contact.wa_lid ?? null },
+          externalMessageId: targetMessage.message_id,
+          emoji,
+        });
+      } catch (err) {
+        if (err instanceof OpenwaNotConnectedError) {
+          return NextResponse.json(
+            { error: 'WhatsApp number is not connected' },
+            { status: 409 },
+          );
+        }
+        const message = err instanceof Error ? err.message : 'Unknown OpenWA error';
+        console.error('[whatsapp/react] OpenWA send failed:', message);
+        return NextResponse.json(
+          { error: `OpenWA error: ${message}` },
+          { status: 502 },
+        );
+      }
+    } else {
+      // Phone number, or the business-scoped user ID for a contact Meta
+      // never gave us a number for (issue #519).
+      const sendTarget = resolveContactSendTarget(contact);
+      if (!sendTarget) {
+        return NextResponse.json(
+          { error: t('react.contactNoPhone') },
+          { status: 400 },
+        );
+      }
 
-    if (configError || !config) {
-      return NextResponse.json(
-        { error: t('common.whatsappNotConfiguredDot') },
-        { status: 400 },
-      );
-    }
+      // WhatsApp config + access token. Account-scoped post-multi-user.
+      const { data: config, error: configError } = await supabase
+        .from('whatsapp_config')
+        .select('phone_number_id, access_token')
+        .eq('account_id', accountId)
+        .single();
 
-    const accessToken = decrypt(config.access_token);
+      if (configError || !config) {
+        return NextResponse.json(
+          { error: t('common.whatsappNotConfiguredDot') },
+          { status: 400 },
+        );
+      }
 
-    try {
-      await sendReactionMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
-        to: sendTarget.target,
-        targetMessageId: targetMessage.message_id,
-        emoji,
-      });
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : t('react.unknownMetaError');
-      console.error('[whatsapp/react] Meta send failed:', message);
-      return NextResponse.json(
-        { error: t('react.metaError', { message }) },
-        { status: 502 },
-      );
+      const accessToken = decrypt(config.access_token);
+
+      try {
+        await sendReactionMessage({
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+          to: sendTarget.target,
+          targetMessageId: targetMessage.message_id,
+          emoji,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : t('react.unknownMetaError');
+        console.error('[whatsapp/react] Meta send failed:', message);
+        return NextResponse.json(
+          { error: t('react.metaError', { message }) },
+          { status: 502 },
+        );
+      }
     }
 
     // Mirror into DB. Empty emoji = removal.

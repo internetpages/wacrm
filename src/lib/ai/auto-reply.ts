@@ -12,6 +12,8 @@ import {
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import { getAccountChannel } from '@/lib/openwa/account'
+import { openwaSendTyping } from '@/lib/openwa/send'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
 interface DispatchArgs {
@@ -119,7 +121,7 @@ export async function dispatchInboundToAiReply(
     // nothing to undo on the handoff / no-text path. Strictly
     // best-effort: a failed indicator must never cost us the reply.
     if (inboundMessageId) {
-      await showTypingIndicator(db, accountId, inboundMessageId)
+      await showTypingIndicator(db, accountId, contactId, inboundMessageId)
     }
 
     // Ground the reply in the account's knowledge base (best-effort).
@@ -250,9 +252,24 @@ async function hasNewerInbound(
 async function showTypingIndicator(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
+  contactId: string,
   inboundMessageId: string,
 ): Promise<void> {
   try {
+    if ((await getAccountChannel(db, accountId)) === 'openwa') {
+      // OpenWA types into the chat, so it needs the contact's address
+      // rather than the inbound message id.
+      const { data: contact } = await db
+        .from('contacts')
+        .select('phone, wa_lid')
+        .eq('id', contactId)
+        .eq('account_id', accountId)
+        .maybeSingle()
+      if (contact) {
+        await openwaSendTyping(db, { accountId, contact })
+      }
+      return
+    }
     const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
       db,
       accountId,
