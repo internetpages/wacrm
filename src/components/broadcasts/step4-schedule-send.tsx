@@ -30,6 +30,8 @@ interface Step4Props {
   onBack: () => void;
   isProcessing: boolean;
   progress: number;
+  /** Send stays off until the account's channel is known (Meta loop vs OpenWA hand-off). */
+  sendDisabled?: boolean;
 }
 
 export function Step4ScheduleSend({
@@ -43,6 +45,7 @@ export function Step4ScheduleSend({
   onBack,
   isProcessing,
   progress,
+  sendDisabled = false,
 }: Step4Props) {
   const t = useTranslations('Broadcasts.wizard');
   const [showConfirm, setShowConfirm] = useState(false);
@@ -185,7 +188,7 @@ export function Step4ScheduleSend({
           <DialogTrigger
             render={
               <Button
-                disabled={!name.trim() || isProcessing}
+                disabled={!name.trim() || isProcessing || sendDisabled}
                 className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               />
             }

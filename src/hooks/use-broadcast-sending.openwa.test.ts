@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/supabase/client', () => ({ createClient: vi.fn() }))
 vi.mock('@/hooks/use-auth', () => ({ useAuth: () => ({ accountId: null }) }))
 
-import { startOpenwaBroadcast } from './use-broadcast-sending'
+import { handOffToOpenwaServer, isOpenwaServerDelivery, startOpenwaBroadcast } from './use-broadcast-sending'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -42,5 +42,79 @@ describe('startOpenwaBroadcast', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('oops', { status: 500 })))
 
     await expect(startOpenwaBroadcast('bc-hook-openwa', 'fallback')).rejects.toThrow('fallback')
+  })
+})
+
+// The wizard picked the Meta send loop (the account's channel looked like
+// Meta: a failed or stale channel read) but the account is on OpenWA. The
+// batch route refuses with `openwa_server_delivery`; the wizard must hand
+// the broadcast to the server instead of failing every recipient.
+describe('Meta send loop refused with openwa_server_delivery', () => {
+  it('recognises the refusal by its code', () => {
+    expect(isOpenwaServerDelivery(409, { code: 'openwa_server_delivery', error: 'x' })).toBe(true)
+    expect(isOpenwaServerDelivery(409, { code: 'broadcasts_open' })).toBe(false)
+    expect(isOpenwaServerDelivery(500, { error: 'boom' })).toBe(false)
+    expect(isOpenwaServerDelivery(409, null)).toBe(false)
+  })
+
+  function leaseDb() {
+    const updates: { patch: Record<string, unknown>; filters: [string, unknown][] }[] = []
+    const db = {
+      from: (table: string) => {
+        expect(table).toBe('broadcasts')
+        const entry = { patch: {} as Record<string, unknown>, filters: [] as [string, unknown][] }
+        const builder = {
+          update: (patch: Record<string, unknown>) => {
+            entry.patch = patch
+            updates.push(entry)
+            return builder
+          },
+          eq: (column: string, value: unknown) => {
+            entry.filters.push([column, value])
+            return builder
+          },
+          then: (resolve: (v: { error: null }) => unknown) => resolve({ error: null }),
+        }
+        return builder
+      },
+    }
+    return { db: db as unknown as Parameters<typeof handOffToOpenwaServer>[0], updates }
+  }
+
+  it('releases the wizard lease, then asks the server to send the pending recipients', async () => {
+    const calls: string[] = []
+    const { db, updates } = leaseDb()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        calls.push(`fetch ${url} after ${updates.length} lease update(s)`)
+        return Response.json({ success: true }, { status: 202 })
+      }),
+    )
+
+    const outcome = await handOffToOpenwaServer(db, 'bc-1', 'lease-abc', 'fallback')
+
+    expect(outcome).toEqual({ broadcastId: 'bc-1', interruption: null })
+    expect(updates).toEqual([
+      {
+        patch: { delivery_lease_until: null },
+        filters: [
+          ['id', 'bc-1'],
+          ['delivery_lease_until', 'lease-abc'],
+        ],
+      },
+    ])
+    expect(calls).toEqual(['fetch /api/whatsapp/broadcast/bc-1/resume after 1 lease update(s)'])
+  })
+
+  it('a failed hand-off is reported as openwa_start_failed, recipients untouched', async () => {
+    const { db, updates } = leaseDb()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'not connected' }, { status: 409 })))
+
+    const outcome = await handOffToOpenwaServer(db, 'bc-1', null, 'fallback')
+
+    expect(outcome).toEqual({ broadcastId: 'bc-1', interruption: 'openwa_start_failed', error: 'not connected' })
+    // No lease held (the OpenWA path proper): nothing to release.
+    expect(updates).toHaveLength(0)
   })
 })

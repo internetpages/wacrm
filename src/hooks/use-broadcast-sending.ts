@@ -92,6 +92,50 @@ export async function startOpenwaBroadcast(
   throw new Error(typeof data.error === 'string' && data.error ? data.error : fallbackError);
 }
 
+/**
+ * The batch route's answer for an OpenWA account: its broadcasts are sent
+ * by the server, not by this tab's loop (route.ts, `openwa_server_delivery`).
+ */
+export function isOpenwaServerDelivery(status: number, data: unknown): boolean {
+  return status === 409 && (data as { code?: unknown } | null)?.code === 'openwa_server_delivery';
+}
+
+/**
+ * Hand a saved broadcast to the server's OpenWA delivery. Used by the
+ * OpenWA path, and by the Meta loop when the batch route says the account
+ * is on OpenWA after all (the channel read was stale or failed): the
+ * recipients are still pending, nothing is marked failed. A wizard lease
+ * this tab holds is released first, or the resume route could not claim
+ * the broadcast.
+ */
+export async function handOffToOpenwaServer(
+  db: ReturnType<typeof createClient>,
+  broadcastId: string,
+  heldLease: string | null,
+  fallbackError: string,
+): Promise<BroadcastSendOutcome> {
+  if (heldLease !== null) {
+    const { error } = await db
+      .from('broadcasts')
+      .update({ delivery_lease_until: null })
+      .eq('id', broadcastId)
+      .eq('delivery_lease_until', heldLease);
+    if (error) console.error('[broadcast] releasing the wizard lease failed:', error.message);
+  }
+  try {
+    await startOpenwaBroadcast(broadcastId, fallbackError);
+  } catch (err) {
+    return {
+      broadcastId,
+      interruption: 'openwa_start_failed',
+      error: err instanceof Error ? err.message : fallbackError,
+    };
+  }
+  return { broadcastId, interruption: null };
+}
+
+class OpenwaServerDelivery extends Error {}
+
 interface UseBroadcastSendingReturn {
   createAndSendBroadcast: (payload: BroadcastPayload) => Promise<BroadcastSendOutcome>;
   isProcessing: boolean;
@@ -457,17 +501,9 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       // ── OpenWA: the server sends, paced; no browser send loop ─────
       if (payload.channel === 'openwa') {
         setProgress(60);
-        try {
-          await startOpenwaBroadcast(broadcast.id, t('apiRequestFailed'));
-        } catch (err) {
-          return {
-            broadcastId: broadcast.id,
-            interruption: 'openwa_start_failed',
-            error: err instanceof Error ? err.message : t('unknownError'),
-          };
-        }
-        setProgress(100);
-        return { broadcastId: broadcast.id, interruption: null };
+        const outcome = await handOffToOpenwaServer(supabase, broadcast.id, null, t('apiRequestFailed'));
+        if (!outcome.interruption) setProgress(100);
+        return outcome;
       }
 
       // ── Step 4: Fetch recipients back (joined contact) ────────────
@@ -554,6 +590,8 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
 
             data = await res.json();
             if (res.ok) break;
+            // The account is on OpenWA after all: hand off, fail no one.
+            if (isOpenwaServerDelivery(res.status, data)) throw new OpenwaServerDelivery();
 
             const retryIn =
               attempt < BATCH_SEND_ATTEMPTS
@@ -612,6 +650,16 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           if (err instanceof DeliveryLeaseInterrupted) {
             interruption = err.interruption;
             break;
+          }
+          if (err instanceof OpenwaServerDelivery) {
+            const outcome = await handOffToOpenwaServer(
+              supabase,
+              broadcast.id,
+              heldLease,
+              t('apiRequestFailed'),
+            );
+            if (!outcome.interruption) setProgress(100);
+            return outcome;
           }
           for (const recipient of batch) {
             failedCount++;

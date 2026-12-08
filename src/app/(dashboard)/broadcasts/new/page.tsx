@@ -48,7 +48,9 @@ export default function NewBroadcastPage() {
   const [name, setName] = useState('');
   // OpenWA (QR) accounts: saved-message wording, a consent warning, and a
   // server-side paced send instead of this tab's send loop.
-  const [channel, setChannel] = useState<WhatsAppChannel>('meta');
+  // Null until read: Send stays disabled, since a guessed 'meta' would run
+  // this tab's send loop for an OpenWA account.
+  const [channel, setChannel] = useState<WhatsAppChannel | null>(null);
   const openwa = channel === 'openwa';
 
   useEffect(() => {
@@ -63,7 +65,7 @@ export default function NewBroadcastPage() {
   }, [accountId]);
 
   async function handleSend() {
-    if (!template) return;
+    if (!template || channel === null) return;
 
     try {
       const { broadcastId, interruption, error } = await createAndSendBroadcast({
@@ -250,6 +252,7 @@ export default function NewBroadcastPage() {
               onBack={() => setCurrentStep(2)}
               isProcessing={isProcessing}
               progress={progress}
+              sendDisabled={channel === null}
             />
           )}
         </div>
