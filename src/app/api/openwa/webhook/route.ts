@@ -17,8 +17,8 @@ import type { OpenwaMessagePayload } from '@/lib/openwa/normalize'
 // The `after()` callback runs within this route's max duration. An
 // inbound message can fetch omitted media from the gateway and mirror it
 // to storage, so give it the same headroom as the Meta webhook. A
-// `message.sent` echo waits ECHO_GRACE_MS (10 s) before a few queries,
-// well inside it.
+// `message.sent` echo waits ECHO_GRACE_MS (client timeout + 10 s = 25 s)
+// before a few queries, well inside it.
 export const maxDuration = 60
 
 /**

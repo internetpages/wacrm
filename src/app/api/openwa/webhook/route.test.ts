@@ -65,6 +65,7 @@ vi.mock('@/lib/ai/auto-reply', () => ({ dispatchInboundToAiReply: h.dispatchInbo
 vi.mock('@/lib/webhooks/deliver', () => ({ dispatchWebhookEvent: h.dispatchWebhookEvent }))
 
 import { POST } from './route'
+import { ECHO_GRACE_MS } from '@/lib/openwa/events'
 
 const SECRET = 'a'.repeat(64)
 const SESSION_ID = 'sess-1'
@@ -506,7 +507,7 @@ describe('POST /api/openwa/webhook: message events', () => {
       const res = await POST(request(envelope('message.sent', sent)))
       expect(res.status).toBe(200)
       const done = Promise.all(h.afterCallbacks.splice(0).map((cb) => cb()))
-      await vi.advanceTimersByTimeAsync(9_999)
+      await vi.advanceTimersByTimeAsync(ECHO_GRACE_MS - 1)
       expect(h.tables.messages).toHaveLength(0)
       await vi.advanceTimersByTimeAsync(1)
       await done

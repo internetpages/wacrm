@@ -20,6 +20,7 @@ import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
 import { getAccountChannel } from '@/lib/openwa/account'
 import { openwaSendText } from '@/lib/openwa/send'
+import { insertSentRow } from '@/lib/openwa/sent-row'
 import type { MessageTemplate } from '@/types'
 
 const t = getT('LibErrors')
@@ -143,7 +144,8 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
 
   let templateRow: MessageTemplate | null = null
   let waMessageId = ''
-  if ((await getAccountChannel(db, input.accountId)) === 'openwa') {
+  const channel = await getAccountChannel(db, input.accountId)
+  if (channel === 'openwa') {
     // OpenWA has no approved templates: the locally rendered body goes
     // out as plain text, so a template with no local body can't be sent.
     let text: string
@@ -262,7 +264,7 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
       : templateContentText(templateRow, input.params ?? [])
   const template_name = input.kind === 'template' ? input.templateName : null
 
-  const { error: msgErr } = await db.from('messages').insert({
+  const sentRow = {
     conversation_id: input.conversationId,
     sender_type: 'bot',
     content_type,
@@ -271,7 +273,8 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     template_name,
     message_id: waMessageId,
     status: 'sent',
-  })
+  }
+  const msgErr = await insertSentRow(db, sentRow, channel)
   if (msgErr) {
     // Meta already has the message; record the DB error but don't pretend
     // the send failed. The engine wraps this in a log line.

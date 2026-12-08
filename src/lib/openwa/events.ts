@@ -18,7 +18,7 @@ import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { mirrorInboundMedia, type MirrorStorage } from '@/lib/whatsapp/mirror-inbound-media'
 import { matchBroadcastEcho, matchBroadcastEchoByContact } from './broadcast'
 import { phoneFromChatId } from './chat-id'
-import { createOpenwaClient } from './client'
+import { createOpenwaClient, OPENWA_DEFAULT_TIMEOUT_MS } from './client'
 import { matchNumberedReply, type NumberedOption } from './menu'
 import { openwaIdExactCandidates, openwaIdHashPattern } from './message-id'
 import {
@@ -290,8 +290,15 @@ async function takeOpenMenuOption(conversationId: string, body: string): Promise
 
 // ------------------------------------------------------------ message.sent
 
-/** How long an echo waits for wacrm's own send to store its row. */
-export const ECHO_GRACE_MS = 10_000
+/**
+ * How long an echo waits for wacrm's own send to store its row. The echo
+ * can fire before the gateway answers the send (media uploads), and the
+ * send may take up to the client timeout before it gets the id and writes
+ * its row, so the wait is that timeout plus headroom for the insert.
+ * Derived, so the two cannot drift apart. The webhook route's
+ * maxDuration (60 s) covers it plus the lookups that follow.
+ */
+export const ECHO_GRACE_MS = OPENWA_DEFAULT_TIMEOUT_MS + 10_000
 
 export type OpenwaEchoResult = 'skipped_own_send' | 'recorded_phone_reply' | 'ignored'
 

@@ -68,6 +68,7 @@ import { sendMessageToConversation, SendMessageError } from './send-message';
 interface Captured {
   message?: Record<string, unknown>;
   conversation?: Record<string, unknown>;
+  adoptedMessage?: Record<string, unknown>;
 }
 
 const OPENWA_READY = {
@@ -82,6 +83,8 @@ function openwaDb(opts: {
   contact?: Record<string, unknown>;
   templateRows?: unknown[];
   parent?: Record<string, unknown> | null;
+  /** The messages insert hits the unique index on a row the echo stored. */
+  echoConflict?: boolean;
 }): SupabaseClient {
   const contact = opts.contact ?? {
     id: 'ct-1',
@@ -91,18 +94,25 @@ function openwaDb(opts: {
   };
   return {
     from(table: string) {
+      let op = 'select';
       const builder: Record<string, unknown> = {
         select: () => builder,
         eq: () => builder,
         insert: (row: Record<string, unknown>) => {
+          op = 'insert';
           if (table === 'messages') opts.captured.message = row;
           return builder;
         },
         update: (row: Record<string, unknown>) => {
+          op = 'update';
           if (table === 'conversations') opts.captured.conversation = row;
+          if (table === 'messages') opts.captured.adoptedMessage = row;
           return builder;
         },
         maybeSingle: async () => {
+          if (table === 'messages' && op === 'update') {
+            return { data: { id: 'msg-echo', ...opts.captured.adoptedMessage }, error: null };
+          }
           if (table === 'whatsapp_config') {
             return { data: opts.configRow ?? OPENWA_READY, error: null };
           }
@@ -112,6 +122,12 @@ function openwaDb(opts: {
           return { data: null, error: null };
         },
         single: async () => {
+          if (table === 'messages' && op === 'insert' && opts.echoConflict) {
+            return {
+              data: null,
+              error: { code: '23505', message: 'duplicate key value violates unique constraint' },
+            };
+          }
           if (table === 'conversations') {
             return { data: { id: 'cv-1', contact }, error: null };
           }
@@ -177,6 +193,24 @@ describe('sendMessageToConversation — OpenWA channel', () => {
       'owa-1'
     );
     expectNoMeta();
+  });
+
+  it('openwa send whose echo stored the row first takes it over instead of failing', async () => {
+    const captured: Captured = {};
+    const result = await sendMessageToConversation(
+      openwaDb({ captured, echoConflict: true }),
+      'acct-1',
+      { conversationId: 'cv-1', messageType: 'text', contentText: 'hi', senderId: 'user-1' }
+    );
+
+    expect(result).toEqual({ messageId: 'msg-echo', whatsappMessageId: 'owa-1' });
+    expect(captured.adoptedMessage).toMatchObject({
+      conversation_id: 'cv-1',
+      sender_type: 'agent',
+      sender_id: 'user-1',
+      content_text: 'hi',
+      message_id: 'owa-1',
+    });
   });
 
   it('openwa template send goes out as rendered text', async () => {

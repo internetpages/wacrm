@@ -18,6 +18,7 @@ import { assertConversationInAccount } from '@/lib/whatsapp/conversation-scope'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
 import { getAccountChannel } from '@/lib/openwa/account'
+import { insertSentRow } from '@/lib/openwa/sent-row'
 import {
   openwaSendInteractive,
   openwaSendMedia,
@@ -115,7 +116,8 @@ export async function engineSendText(
   await assertConversationInAccount(db, args.conversationId, args.accountId)
 
   let waMessageId = ''
-  if ((await getAccountChannel(db, args.accountId)) === 'openwa') {
+  const channel = await getAccountChannel(db, args.accountId)
+  if (channel === 'openwa') {
     waMessageId = await openwaSendText(db, {
       accountId: args.accountId,
       contact,
@@ -169,7 +171,7 @@ export async function engineSendText(
     }
   }
 
-  const { error: msgErr } = await db.from('messages').insert({
+  const sentRow = {
     conversation_id: args.conversationId,
     sender_type: 'bot',
     content_type: 'text',
@@ -177,7 +179,8 @@ export async function engineSendText(
     message_id: waMessageId,
     status: 'sent',
     ai_generated: args.aiGenerated ?? false,
-  })
+  }
+  const msgErr = await insertSentRow(db, sentRow, channel)
   if (msgErr) {
     throw new Error(t('send.dbInsertFailed', { message: msgErr.message }))
   }
@@ -237,7 +240,8 @@ export async function engineSendMedia(
   await assertConversationInAccount(db, args.conversationId, args.accountId)
 
   let waMessageId = ''
-  if ((await getAccountChannel(db, args.accountId)) === 'openwa') {
+  const channel = await getAccountChannel(db, args.accountId)
+  if (channel === 'openwa') {
     waMessageId = await openwaSendMedia(db, {
       accountId: args.accountId,
       contact,
@@ -302,14 +306,15 @@ export async function engineSendMedia(
   // content_text carries the caption (or empty) so the conversation
   // list preview shows something meaningful when the user glances at it.
   const preview = args.caption?.trim() || `[${args.kind}]`
-  const { error: msgErr } = await db.from('messages').insert({
+  const sentRow = {
     conversation_id: args.conversationId,
     sender_type: 'bot',
     content_type: args.kind,
     content_text: args.caption ?? null,
     message_id: waMessageId,
     status: 'sent',
-  })
+  }
+  const msgErr = await insertSentRow(db, sentRow, channel)
   if (msgErr) {
     throw new Error(t('send.dbInsertFailed', { message: msgErr.message }))
   }
@@ -426,7 +431,8 @@ async function sendInteractiveViaMeta(
   let waMessageId = ''
   // What the customer saw: the body on Meta, the numbered menu on OpenWA.
   let contentText = input.bodyText
-  if ((await getAccountChannel(db, input.accountId)) === 'openwa') {
+  const channel = await getAccountChannel(db, input.accountId)
+  if (channel === 'openwa') {
     const sent = await openwaSendInteractive(db, {
       accountId: input.accountId,
       contact,
@@ -513,7 +519,7 @@ async function sendInteractiveViaMeta(
   // when their reply arrives. We DO persist the structured payload so
   // the inbox thread re-renders the buttons/rows the bot sent (round-
   // trip), matching the composer + automation send paths.
-  const { error: msgErr } = await db.from('messages').insert({
+  const sentRow = {
     conversation_id: input.conversationId,
     sender_type: 'bot',
     content_type: 'interactive',
@@ -521,7 +527,8 @@ async function sendInteractiveViaMeta(
     interactive_payload: interactivePayload,
     message_id: waMessageId,
     status: 'sent',
-  })
+  }
+  const msgErr = await insertSentRow(db, sentRow, channel)
   if (msgErr) {
     throw new Error(t('send.dbInsertFailed', { message: msgErr.message }))
   }

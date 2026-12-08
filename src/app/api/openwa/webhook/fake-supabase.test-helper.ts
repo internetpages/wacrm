@@ -3,7 +3,8 @@
  * webhook route test. It models only the query-builder calls the route and
  * the shared inbound pipeline make, but models them for real: filters match
  * rows, `upsert` honours `onConflict` + `ignoreDuplicates` (so a redelivery
- * is deduped by the same rule as migration 037's unique index), and an
+ * is deduped by the same rule as migration 037's unique index, which a
+ * plain `insert` into messages trips with 23505 as Postgres would), and an
  * embedded `conversations!inner` filter (`conversations.account_id`) is
  * resolved through the row's `conversation_id`.
  */
@@ -34,6 +35,7 @@ export function createFakeSupabase(tables: FakeTables) {
     let op: 'select' | 'insert' | 'update' | 'upsert' | 'delete' = 'select'
     let patch: Row = {}
     let written: Row[] = []
+    let insertError: { code: string; message: string } | null = null
     let limit: number | null = null
     let offset = 0
     let count = false
@@ -44,8 +46,13 @@ export function createFakeSupabase(tables: FakeTables) {
       return { id: `${table}-${idCounter}`, ...r }
     }
 
-    const execute = (): { data: Row[] | null; error: null; count?: number } => {
+    const execute = (): {
+      data: Row[] | null
+      error: { code: string; message: string } | null
+      count?: number
+    } => {
       const rows = tables[table]
+      if (insertError) return { data: null, error: insertError }
       if (op === 'insert' || op === 'upsert') return { data: written.map((r) => ({ ...r })), error: null }
       const matched = rows.filter((r) => filters.every((f) => f(r)))
       if (op === 'update') {
@@ -128,7 +135,23 @@ export function createFakeSupabase(tables: FakeTables) {
       },
       insert: (values: Row | Row[]) => {
         op = 'insert'
-        written = (Array.isArray(values) ? values : [values]).map(withId)
+        const incoming = Array.isArray(values) ? values : [values]
+        // Migration 037: UNIQUE (conversation_id, message_id) WHERE message_id IS NOT NULL.
+        if (
+          table === 'messages' &&
+          incoming.some(
+            (v) =>
+              v.message_id != null &&
+              tables.messages.some((r) => r.conversation_id === v.conversation_id && r.message_id === v.message_id),
+          )
+        ) {
+          insertError = {
+            code: '23505',
+            message: 'duplicate key value violates unique constraint "idx_messages_conversation_message_id"',
+          }
+          return builder
+        }
+        written = incoming.map(withId)
         tables[table].push(...written)
         return builder
       },
@@ -164,7 +187,8 @@ export function createFakeSupabase(tables: FakeTables) {
         return { data: data?.[0] ?? null, error }
       },
       single: async () => {
-        const { data } = execute()
+        const { data, error } = execute()
+        if (error) return { data: null, error }
         if (!data || data.length !== 1) return { data: null, error: { message: 'not exactly one row' } }
         return { data: data[0], error: null }
       },

@@ -50,6 +50,7 @@ import {
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
 import { getAccountChannel, OpenwaNotConnectedError } from '@/lib/openwa/account';
+import { adoptEchoRow } from '@/lib/openwa/sent-row';
 import {
   openwaSendInteractive,
   openwaSendMedia,
@@ -463,27 +464,35 @@ export async function sendMessageToConversation(
           )
         : (contentText ?? null);
 
-  const { data: messageRecord, error: msgError } = await db
-    .from('messages')
-    .insert({
-      conversation_id: conversationId,
-      sender_type: 'agent',
-      sender_id: senderId ?? null,
-      content_type: messageType,
-      content_text: persistedText,
-      media_url:
-        messageType === 'template'
-          ? templateHeaderMediaUrl(templateRow, templateMessageParams)
-          : mediaUrl || null,
-      template_name: templateName || null,
-      interactive_payload:
-        messageType === 'interactive' ? interactivePayload : null,
-      message_id: waMessageId,
-      status: 'sent',
-      reply_to_message_id: replyToMessageId || null,
-    })
-    .select()
-    .single();
+  const sentRow = {
+    conversation_id: conversationId,
+    sender_type: 'agent',
+    sender_id: senderId ?? null,
+    content_type: messageType,
+    content_text: persistedText,
+    media_url:
+      messageType === 'template'
+        ? templateHeaderMediaUrl(templateRow, templateMessageParams)
+        : mediaUrl || null,
+    template_name: templateName || null,
+    interactive_payload:
+      messageType === 'interactive' ? interactivePayload : null,
+    message_id: waMessageId,
+    status: 'sent',
+    reply_to_message_id: replyToMessageId || null,
+  };
+  const inserted = await db.from('messages').insert(sentRow).select().single();
+  let messageRecord = inserted.data;
+  let msgError = inserted.error;
+  // OpenWA: the message.sent echo may have stored this id first (see
+  // adoptEchoRow); the send went out, so take that row over.
+  if (msgError && channel === 'openwa') {
+    const adopted = await adoptEchoRow(db, sentRow, msgError);
+    if (adopted) {
+      messageRecord = adopted;
+      msgError = null;
+    }
+  }
 
   if (msgError) {
     console.error('[send-message] error inserting sent message:', msgError);

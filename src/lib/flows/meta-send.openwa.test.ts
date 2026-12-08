@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   inserted: [] as Record<string, unknown>[],
+  /** Set: the messages insert hits the unique index on an echo-stored row. */
+  insertError: null as { code: string; message: string } | null,
+  adopted: [] as Record<string, unknown>[],
   convUpdates: [] as Record<string, unknown>[],
   configRow: null as Record<string, unknown> | null,
   menuUpsert: vi.fn(async () => ({ error: null })),
@@ -40,18 +43,25 @@ vi.mock('./admin-client', () => ({
   supabaseAdmin: () => ({
     from(table: string) {
       if (table === 'openwa_menu_prompts') return { upsert: h.menuUpsert }
+      let updating = false
       const builder: Record<string, unknown> = {
         select: () => builder,
         eq: () => builder,
         update: (row: Record<string, unknown>) => {
+          updating = true
           if (table === 'conversations') h.convUpdates.push(row)
+          if (table === 'messages') h.adopted.push(row)
           return builder
         },
         insert: async (row: Record<string, unknown>) => {
-          if (table === 'messages') h.inserted.push(row)
+          if (table === 'messages') {
+            if (h.insertError) return { error: h.insertError }
+            h.inserted.push(row)
+          }
           return { error: null }
         },
         maybeSingle: async () => {
+          if (table === 'messages' && updating) return { data: { id: 'msg-echo' }, error: null }
           if (table === 'contacts') {
             return {
               data: { id: 'ct-1', phone: '15551234567', wa_user_id: null, wa_lid: null },
@@ -96,6 +106,8 @@ function expectNoMeta() {
 beforeEach(() => {
   vi.clearAllMocks()
   h.inserted = []
+  h.insertError = null
+  h.adopted = []
   h.convUpdates = []
   h.configRow = { channel: 'openwa', openwa_session_id: 'sess-1', openwa_status: 'ready' }
 })
@@ -178,6 +190,23 @@ describe('flows meta-send — OpenWA channel', () => {
     )
     expect(h.inserted[0]).toMatchObject({ content_type: 'image', message_id: 'owa-media-1' })
     expectNoMeta()
+  })
+
+  it('engineSendMedia whose echo stored the row first succeeds and takes the row over', async () => {
+    // A large video: the echo outlasted its grace window and stored the row.
+    h.insertError = { code: '23505', message: 'duplicate key value violates unique constraint' }
+    const r = await engineSendMedia({ ...COMMON, kind: 'video', link: 'https://cdn.example.com/v.mp4' })
+
+    expect(r).toEqual({ whatsapp_message_id: 'owa-media-1' })
+    expect(h.adopted).toHaveLength(1)
+    expect(h.adopted[0]).toMatchObject({ sender_type: 'bot', content_type: 'video', message_id: 'owa-media-1' })
+    expect(h.convUpdates[0]?.last_message_text).toBe('[video]')
+  })
+
+  it('engineSendText still fails on any other insert error', async () => {
+    h.insertError = { code: '23503', message: 'violates foreign key constraint' }
+    await expect(engineSendText({ ...COMMON, text: 'x' })).rejects.toThrow(/foreign key/)
+    expect(h.adopted).toHaveLength(0)
   })
 
   it('engineSendText on a disconnected openwa session throws not_connected', async () => {

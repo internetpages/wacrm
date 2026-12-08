@@ -28,7 +28,9 @@ vi.mock('@/lib/contacts/dedupe', () => ({
 }))
 vi.mock('@/lib/webhooks/deliver', () => ({ dispatchWebhookEvent: h.dispatchWebhookEvent }))
 
-import { handleOpenwaEcho, type OpenwaConfig } from './events'
+import { ECHO_GRACE_MS, handleOpenwaEcho, type OpenwaConfig } from './events'
+import { OPENWA_DEFAULT_TIMEOUT_MS } from './client'
+import { adoptEchoRow } from './sent-row'
 import type { OpenwaMessagePayload } from './normalize'
 
 const CFG: OpenwaConfig = {
@@ -93,7 +95,7 @@ describe('handleOpenwaEcho', () => {
     const result = await handleOpenwaEcho(CFG, echo(), { sleep })
 
     expect(result).toBe('skipped_own_send')
-    expect(sleep).toHaveBeenCalledWith(10_000)
+    expect(sleep).toHaveBeenCalledWith(ECHO_GRACE_MS)
     expect(h.tables.messages).toHaveLength(1)
     expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
     expect(h.tables.flow_runs[0].status).toBe('active')
@@ -112,6 +114,29 @@ describe('handleOpenwaEcho', () => {
     expect(h.tables.messages).toHaveLength(1)
     expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
     expect(h.tables.flow_runs[0].status).toBe('active')
+  })
+
+  it('echo arriving 12 s before the send returns is still treated as our own send', async () => {
+    // message.sent can fire before the HTTP send returns (media uploads);
+    // the send may take up to the client timeout before it stores its row.
+    vi.useFakeTimers()
+    try {
+      setTimeout(() => {
+        h.tables.messages.push({ id: 'm-1', conversation_id: 'conv-1', sender_type: 'agent', message_id: ECHO_ID })
+      }, 12_000)
+      const pending = handleOpenwaEcho(CFG, echo())
+      await vi.advanceTimersByTimeAsync(ECHO_GRACE_MS)
+      expect(await pending).toBe('skipped_own_send')
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+    expect(h.tables.flow_runs[0].status).toBe('active')
+  })
+
+  it('the echo grace window outlasts the OpenWA client timeout', () => {
+    expect(ECHO_GRACE_MS).toBeGreaterThanOrEqual(OPENWA_DEFAULT_TIMEOUT_MS + 10_000)
   })
 
   it('phone-typed reply is recorded and pauses AI and flows', async () => {
@@ -291,5 +316,40 @@ describe('handleOpenwaEcho for broadcast sends', () => {
     expect(h.tables.messages).toHaveLength(1)
     expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(true)
     expect(h.tables.broadcast_recipients.map((r) => r.whatsapp_message_id)).toEqual([null, null])
+  })
+})
+
+// Fallback for an echo that still wins the race: the send-side insert hits
+// the (conversation_id, message_id) unique index on the row the echo
+// stored. The sender's row takes it over instead of failing the send.
+describe('adoptEchoRow (send-side insert vs an echo-inserted row)', () => {
+  const OWN_ROW = {
+    conversation_id: 'conv-1',
+    sender_type: 'bot',
+    content_type: 'image',
+    content_text: 'caption',
+    message_id: ECHO_ID,
+    status: 'sent',
+  }
+
+  it('a unique conflict with the echo row of the same message id is success', async () => {
+    expect(await handleOpenwaEcho(CFG, echo({ body: 'caption', type: 'image' }), noWait)).toBe('recorded_phone_reply')
+    const db = h.db as unknown as import('@supabase/supabase-js').SupabaseClient
+
+    const { error } = await db.from('messages').insert(OWN_ROW)
+    expect(error).toMatchObject({ code: '23505' })
+
+    const adopted = await adoptEchoRow(db, OWN_ROW, error)
+    expect(adopted).toMatchObject({ sender_type: 'bot', content_type: 'image', message_id: ECHO_ID })
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.messages[0]).toMatchObject({ sender_type: 'bot', content_type: 'image', content_text: 'caption' })
+  })
+
+  it('any other insert error is not adopted', async () => {
+    const db = h.db as unknown as import('@supabase/supabase-js').SupabaseClient
+    expect(await adoptEchoRow(db, OWN_ROW, { code: '23503', message: 'fk' })).toBeNull()
+    // A conflict with no stored row to take over (another index) is not success either.
+    expect(await adoptEchoRow(db, OWN_ROW, { code: '23505', message: 'dup' })).toBeNull()
+    expect(await adoptEchoRow(db, { ...OWN_ROW, message_id: null }, { code: '23505', message: 'dup' })).toBeNull()
   })
 })
