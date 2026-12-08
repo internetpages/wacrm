@@ -112,6 +112,7 @@ export function OpenwaConnect({
   const t = useTranslations('Settings.whatsapp.openwa');
 
   const hasSession = config?.channel === 'openwa' && !!config.openwa_session_id;
+  const hasMetaCredentials = config?.channel !== 'openwa' && !!config?.phone_number_id;
   const [status, setStatus] = useState<OpenwaStatus | null>(
     hasSession ? (config?.openwa_status ?? 'created') : null,
   );
@@ -243,6 +244,11 @@ export function OpenwaConnect({
             <li>{t('riskWarmup')}</li>
             <li>{t('riskNoColdBlasts')}</li>
           </ul>
+          {/* Before the tick: connecting wipes a saved Meta config (spec 5.2). */}
+          <div className="space-y-1.5 rounded border border-amber-900/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-300">
+            {hasMetaCredentials && <p>{t('metaCredsWarning')}</p>}
+            <p>{t('switchBackHint')}</p>
+          </div>
           <label className="flex cursor-pointer items-start gap-2.5">
             <Checkbox
               checked={accepted}
@@ -359,7 +365,8 @@ export function OpenwaConnect({
         )}
 
         {canEdit && (
-          <div className="border-t border-border pt-4">
+          <div className="space-y-2 border-t border-border pt-4">
+            <p className="text-xs text-muted-foreground">{t('switchBackLocked')}</p>
             <Button
               variant="outline"
               onClick={() => setConfirmOpen(true)}

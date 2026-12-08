@@ -1883,6 +1883,7 @@
         "riskRegulated": "Don't use it for regulated messaging such as healthcare or finance, or for large commercial sends; use the official Meta Cloud API for those.",
         "riskWarmup": "Warm up a new number: start with ordinary two-way conversations and raise your volume slowly over days, not hours.",
         "riskNoColdBlasts": "No cold blasts: only message people who asked to hear from you. Bulk messages to bought or scraped lists get numbers banned fastest.",
+        "metaCredsWarning": "Connecting by QR removes the Meta Cloud API credentials saved on this account (phone number ID, WABA ID and access token). Write them down first if you may switch back.",
         "riskAccept": "I understand the ban risk and will connect a dedicated number.",
         "connect": "Connect",
         "connecting": "Connecting…",
@@ -1923,7 +1924,9 @@
         "cancel": "Cancel",
         "disconnectFailed": "Could not disconnect the number. Try again.",
         "disconnectedToast": "Number disconnected",
-        "connectedToast": "WhatsApp number connected"
+        "connectedToast": "WhatsApp number connected",
+        "switchBackHint": "To switch back to Meta Cloud API later: disconnect the QR number, choose Meta Cloud API above and save your credentials again. This works only while the account has no conversations and no running broadcasts.",
+        "switchBackLocked": "To switch this account to Meta Cloud API, disconnect the QR number first. Switching works only while the account has no conversations and no running broadcasts."
       },
       "title": "WhatsApp 연결",
       "description": "Meta WhatsApp 비즈니스 API를 연결하세요. 자격 증명, 웹훅, 설정 단계가 모두 여기 있습니다.",
@@ -3012,7 +3015,9 @@
       "wabaNoApps": "WABA에 구독된 앱이 없습니다. 설정을 다시 저장해 구독하세요.",
       "wabaCheckFailed": "WABA 구독 확인 실패: {message}",
       "noWabaId": "등록된 WABA ID가 없습니다 — WABA ID 없이는 웹훅을 연결할 수 없습니다. 양식에 추가한 후 다시 저장하세요.",
-      "channelLocked": "This account is connected by QR (OpenWA), so Meta Cloud API credentials can't be saved on it. Its WhatsApp channel can't be changed here."
+      "channelLocked": "This account already has conversations on its QR-connected (OpenWA) number, so its WhatsApp channel can't be switched back to Meta Cloud API.",
+      "broadcastsOpen": "Finish or cancel running broadcasts before switching back to Meta Cloud API.",
+      "openwaSessionActive": "Disconnect the QR-connected (OpenWA) number first, then save your Meta Cloud API credentials to switch this account's channel back to Meta."
     },
     "media": {
       "idRequired": "미디어 ID는 필수입니다",

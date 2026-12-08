@@ -167,7 +167,8 @@ export function WhatsAppConfig() {
         setConfig(data);
         setPhoneNumberId(data.phone_number_id || '');
         setWabaId(data.waba_id || '');
-        setAccessToken(MASKED_TOKEN);
+        // An OpenWA row has no Meta token to mask.
+        setAccessToken(data.access_token ? MASKED_TOKEN : '');
         // Same treatment as the access token: the row carries the encrypted
         // value, which is enough to know one exists. Show a mask instead of
         // an empty box so nobody concludes the token was never saved.
@@ -511,18 +512,21 @@ export function WhatsAppConfig() {
     );
   }
 
-  // An OpenWA row stays on OpenWA (switching back would need an empty
-  // inbox and a reset), so the picker is offered only to Meta / no-row
-  // accounts.
+  // The picker is offered while the channel can change: a Meta / no-row
+  // account, or an OpenWA account whose session is disconnected (spec
+  // 5.2: saving Meta credentials then switches it back, if the account is
+  // idle). An OpenWA account with a live session stays on its panel,
+  // which says to disconnect first.
   const isOpenwaRow = config?.channel === 'openwa';
+  const openwaLocked = isOpenwaRow && !!config?.openwa_session_id;
   const reloadConfig = () => {
     if (accountId) void fetchConfig(accountId);
   };
-  const channelPicker = !isOpenwaRow && (
+  const channelPicker = !openwaLocked && (
     <WhatsAppChannelPicker value={channelChoice} onChange={setChannelChoice} />
   );
 
-  if (isOpenwaRow || channelChoice === 'openwa') {
+  if (openwaLocked || channelChoice === 'openwa') {
     return (
       <section className="animate-in fade-in-50 duration-200">
         <SettingsPanelHead title={t('title')} description={t('description')} />

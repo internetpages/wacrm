@@ -30,7 +30,8 @@ import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
-import { getAccountChannel } from '@/lib/openwa/account'
+import { channelSwitchBlocker } from '@/lib/openwa/channel-switch'
+import { createOpenwaClient } from '@/lib/openwa/client'
 
 const t = getT('Api')
 
@@ -71,6 +72,70 @@ function supabaseAdmin() {
     )
   }
   return _adminClient
+}
+
+interface OpenwaChannelRow {
+  id: string
+  channel: string | null
+  openwa_session_id: string | null
+  openwa_webhook_id: string | null
+  openwa_status: string | null
+}
+
+/**
+ * Switch an idle OpenWA row back to Meta (the guard has already run):
+ * store the Meta credentials, set channel 'meta' and clear the openwa_*
+ * columns in one write (the 061 CHECK needs a Meta row's credentials in
+ * the same statement), drop the webhook secret, then remove whatever is
+ * left of the session on the gateway, best effort. Service role: channel
+ * and openwa_* are server-only (migration 066). False if the row write
+ * failed (nothing changed).
+ */
+async function switchOpenwaRowToMeta(
+  row: OpenwaChannelRow,
+  accountId: string,
+  metaRow: Record<string, unknown>,
+): Promise<boolean> {
+  const { error: updateError } = await supabaseAdmin()
+    .from('whatsapp_config')
+    .update({
+      ...metaRow,
+      channel: 'meta',
+      openwa_session_id: null,
+      openwa_webhook_id: null,
+      openwa_status: null,
+      openwa_phone: null,
+    })
+    .eq('id', row.id)
+    .eq('account_id', accountId)
+  if (updateError) {
+    console.error('[whatsapp/config] switch back to Meta failed:', updateError.message)
+    return false
+  }
+
+  const { error: secretError } = await supabaseAdmin()
+    .from('openwa_session_secrets')
+    .delete()
+    .eq('config_id', row.id)
+  if (secretError) console.error('[whatsapp/config] webhook secret delete failed:', secretError.message)
+
+  if (row.openwa_session_id) {
+    const sessionId = row.openwa_session_id
+    try {
+      const client = createOpenwaClient()
+      if (row.openwa_webhook_id) {
+        await client.deleteWebhook(sessionId, row.openwa_webhook_id).catch((err) => {
+          console.warn('[whatsapp/config] gateway deleteWebhook failed:', err instanceof Error ? err.message : err)
+        })
+      }
+      await client.deleteSession(sessionId).catch((err) => {
+        console.warn('[whatsapp/config] gateway deleteSession failed:', err instanceof Error ? err.message : err)
+      })
+    } catch (err) {
+      console.warn('[whatsapp/config] gateway cleanup skipped:', err instanceof Error ? err.message : err)
+    }
+  }
+  return true
 }
 
 /**
@@ -263,11 +328,40 @@ export async function POST(request: Request) {
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
 
-    // An OpenWA (QR) account keeps its channel: saving Meta credentials
-    // onto its row would make a Meta/OpenWA hybrid and break the
-    // one-number rule (spec 5.2). Refused before any Meta call.
-    if ((await getAccountChannel(supabase, accountId)) === 'openwa') {
-      return NextResponse.json({ error: t('whatsappConfig.channelLocked') }, { status: 409 })
+    // Saving Meta credentials on an OpenWA (QR) account switches it back
+    // to Meta. Spec 5.2 allows that only while the account is idle, under
+    // the same guard as /api/openwa/connect, and only once the QR session
+    // is disconnected or deleted; otherwise the row would become a
+    // Meta/OpenWA hybrid. Refused before any Meta call.
+    const { data: channelRow, error: channelErr } = await supabase
+      .from('whatsapp_config')
+      .select('id, channel, openwa_session_id, openwa_webhook_id, openwa_status')
+      .eq('account_id', accountId)
+      .maybeSingle()
+    if (channelErr) {
+      console.error('[whatsapp/config] channel lookup failed:', channelErr.message)
+      return NextResponse.json({ error: t('whatsappConfig.validateFailed') }, { status: 500 })
+    }
+    const switchFromOpenwa = (channelRow as OpenwaChannelRow | null)?.channel === 'openwa'
+      ? (channelRow as OpenwaChannelRow)
+      : null
+    if (switchFromOpenwa) {
+      if (switchFromOpenwa.openwa_session_id && switchFromOpenwa.openwa_status !== 'disconnected') {
+        return NextResponse.json(
+          { error: t('whatsappConfig.openwaSessionActive'), code: 'openwa_session_active' },
+          { status: 409 },
+        )
+      }
+      const blocked = await channelSwitchBlocker(supabaseAdmin(), accountId)
+      if (blocked === 'db_error') {
+        return NextResponse.json({ error: t('whatsappConfig.validateFailed') }, { status: 500 })
+      }
+      if (blocked === 'conversations_exist') {
+        return NextResponse.json({ error: t('whatsappConfig.channelLocked'), code: blocked }, { status: 409 })
+      }
+      if (blocked === 'broadcasts_open') {
+        return NextResponse.json({ error: t('whatsappConfig.broadcastsOpen'), code: blocked }, { status: 409 })
+      }
     }
 
     const body = await request.json()
@@ -517,7 +611,15 @@ export async function POST(request: Request) {
       updated_at: new Date().toISOString(),
     }
 
-    if (existing) {
+    if (switchFromOpenwa) {
+      const switched = await switchOpenwaRowToMeta(switchFromOpenwa, accountId, baseRow)
+      if (!switched) {
+        return NextResponse.json(
+          { error: t('whatsappConfig.updateFailed') },
+          { status: 500 }
+        )
+      }
+    } else if (existing) {
       const { error: updateError } = await supabase
         .from('whatsapp_config')
         .update(baseRow)

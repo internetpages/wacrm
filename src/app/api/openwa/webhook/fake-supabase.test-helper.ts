@@ -112,6 +112,10 @@ export function createFakeSupabase(tables: FakeTables, opts: { role?: 'service_r
         filters.push((r) => readColumn(r, column) === value)
         return builder
       },
+      neq: (column: string, value: unknown) => {
+        filters.push((r) => readColumn(r, column) !== value)
+        return builder
+      },
       in: (column: string, values: unknown[]) => {
         filters.push((r) => values.includes(readColumn(r, column)))
         return builder
