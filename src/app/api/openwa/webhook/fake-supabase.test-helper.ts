@@ -113,6 +113,14 @@ export function createFakeSupabase(tables: FakeTables) {
         filters.push((r) => String(readColumn(r, column)) < value)
         return builder
       },
+      // NULL never compares greater (as in SQL).
+      gt: (column: string, value: string) => {
+        filters.push((r) => {
+          const v = readColumn(r, column)
+          return v !== null && v !== undefined && String(v) > value
+        })
+        return builder
+      },
       order: () => builder,
       limit: (n: number) => {
         limit = n

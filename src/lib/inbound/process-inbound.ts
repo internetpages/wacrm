@@ -703,6 +703,28 @@ function contactIdentityPatch(
   return Object.keys(patch).length > 0 ? patch : null
 }
 
+/**
+ * The existing contact for this identity, by the same lookup order as
+ * {@link findOrCreateContact} (BSUID, phone, LID), WITHOUT creating or
+ * patching anything. For callers that must decide before a thread exists
+ * (the OpenWA echo's broadcast check).
+ */
+export async function findContactForIdentity(
+  accountId: string,
+  identity: Pick<InboundIdentity, 'phone' | 'waUserId' | 'lid'>
+): Promise<ContactRow | null> {
+  let contact: ContactRow | null = identity.waUserId
+    ? await findContactByWaUserId(accountId, identity.waUserId)
+    : null
+  if (!contact && identity.phone) {
+    contact = (await findExistingContact(supabaseAdmin(), accountId, identity.phone)) as ContactRow | null
+  }
+  if (!contact && identity.lid) {
+    contact = await findContactByWaLid(accountId, identity.lid)
+  }
+  return contact
+}
+
 async function findOrCreateContact(
   accountId: string,
   configOwnerUserId: string,

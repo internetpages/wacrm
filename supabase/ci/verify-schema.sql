@@ -205,9 +205,9 @@ BEGIN
   IF (
     SELECT COUNT(*) FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'broadcast_recipients'
-      AND column_name IN ('openwa_batch_id', 'openwa_attempt', 'openwa_chat_id',
+      AND column_name IN ('openwa_batch_id', 'openwa_chunk', 'openwa_attempt', 'openwa_chat_id',
                           'openwa_text', 'openwa_submitted_at', 'openwa_deferred_at')
-  ) <> 6 THEN
+  ) <> 7 THEN
     RAISE EXCEPTION 'broadcast_recipients OpenWA columns are missing — migration 062 did not apply';
   END IF;
   IF NOT EXISTS (

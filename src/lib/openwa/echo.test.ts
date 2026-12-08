@@ -247,6 +247,38 @@ describe('handleOpenwaEcho for broadcast sends', () => {
     expect(h.tables.broadcast_recipients[0]).toMatchObject({ whatsapp_message_id: '3EB0PHONE789', status: 'delivered' })
   })
 
+  // §6.4.2 ("Numbers WhatsApp holds under other digits"): message.sent names
+  // the chat the message went to, "that phone id or the contact's lid".
+  const CUSTOMER_LID = '271828182845904@lid'
+
+  it("broadcast echo addressed to the contact's lid is skipped and stores the message id", async () => {
+    h.tables.contacts[0].wa_lid = CUSTOMER_LID
+    // Sent to the phone id; the echo names the lid.
+    h.tables.broadcast_recipients.push(broadcastRecipient())
+
+    expect(await handleOpenwaEcho(CFG, echo({ to: CUSTOMER_LID, chatId: CUSTOMER_LID, body: BROADCAST_TEXT }), noWait)).toBe(
+      'skipped_own_send',
+    )
+
+    expectNothingRecorded()
+    expect(h.tables.broadcast_recipients[0]).toMatchObject({ whatsapp_message_id: ECHO_ID, status: 'sent' })
+    // Decided before any thread lookup: nothing was created or patched.
+    expect(h.tables.contacts).toHaveLength(1)
+    expect(h.tables.conversations).toHaveLength(1)
+  })
+
+  it('phone reply to a lid contact with different text is still recorded', async () => {
+    h.tables.contacts[0].wa_lid = CUSTOMER_LID
+    h.tables.broadcast_recipients.push(broadcastRecipient())
+
+    expect(await handleOpenwaEcho(CFG, echo({ to: CUSTOMER_LID, chatId: CUSTOMER_LID }), noWait)).toBe('recorded_phone_reply')
+
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.messages[0]).toMatchObject({ conversation_id: 'conv-1', content_text: 'typed on the phone' })
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(true)
+    expect(h.tables.broadcast_recipients[0].whatsapp_message_id).toBeNull()
+  })
+
   it('phone reply to a broadcast recipient with different text is recorded', async () => {
     h.tables.broadcast_recipients.push(broadcastRecipient())
     // Another account's broadcast with this exact chat and text is not ours.

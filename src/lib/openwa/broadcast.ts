@@ -7,22 +7,31 @@
  *
  * - `POST .../messages/send-bulk` takes ≤ 100 messages and a client
  *   `batchId`, answers 202 with no per-item message ids, and refuses a
- *   duplicate `batchId` with 400. Every chunk here carries a deterministic
- *   id `wacrm-<broadcastId>-<chunkIndex>-<attempt>` that is written onto
- *   the recipient rows BEFORE the submit, so a submit whose answer was lost
- *   is retried under the same id and can never send twice.
- * - Pacing: `delayBetweenMessages` 20 s (randomizeDelay stays at its
- *   default, on); the daily cap is OpenWA's `SEND_PACING_ENABLED=true`.
- *   Items the cap refuses show up later in `GET .../batch/:batchId` as
- *   failed `SEND_PACING_LIMITED`; ./broadcast-reconcile.ts (cron) marks
- *   them `deferred` and resubmits them a day later through this module.
+ *   duplicate `batchId` with 400. Every chunk carries a deterministic id
+ *   `wacrm-<broadcastId>-<chunk>-<attempt>` that is written onto the
+ *   recipient rows BEFORE the submit, so a submit whose answer was lost is
+ *   retried under the same id and can never send twice. `<chunk>` counts
+ *   the broadcast's chunks (stored per row, so it only grows); `<attempt>`
+ *   is how many times the chunk's recipients have been submitted.
+ * - Pacing: `delayBetweenMessages` 20 s inside a batch (randomizeDelay stays
+ *   at its default, on, which only adds 0–2 s: OpenWA
+ *   bulk-message.service.ts calculateDelay). OpenWA runs every batch at once
+ *   in its own loop, with no queue per session, so two open batches would
+ *   interleave their sends. Hence AT MOST ONE OPEN BATCH PER ACCOUNT, across
+ *   all its broadcasts and resubmits: a pass submits one chunk, only while
+ *   no other batch of the account is open and the account's last broadcast
+ *   send is at least 20 s old. The cron (./broadcast-reconcile.ts) submits
+ *   the next chunk once the open batch has finished.
+ * - Items the daily cap refuses show up in `GET .../batch/:batchId` as
+ *   failed `SEND_PACING_LIMITED`; the cron marks them `deferred` and
+ *   resubmits them a day later through this module.
  *
- * Recipient columns (migration 062): `openwa_batch_id` + `openwa_attempt`
- * (the chunk it went out in), `openwa_chat_id` + `openwa_text` (what was
- * sent, used to recognise the item's `message.sent` echo),
- * `openwa_submitted_at` (NULL while a written-ahead chunk is unconfirmed)
- * and `openwa_deferred_at` (when the pacing cap deferred it).
- * A submitted recipient stays `pending` until the batch reports it.
+ * Recipient columns (migration 062): `openwa_batch_id`, `openwa_chunk`,
+ * `openwa_attempt`, `openwa_chat_id` + `openwa_text` (what was sent, used
+ * to recognise the item's `message.sent` echo), `openwa_submitted_at`
+ * (NULL while a written-ahead chunk is unconfirmed) and
+ * `openwa_deferred_at`. A submitted recipient stays `pending` until the
+ * batch reports it.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -38,6 +47,9 @@ export const OPENWA_BROADCAST_DELAY_MS = 20_000
 
 /** How long a pacing-deferred recipient waits before it is resubmitted. */
 export const OPENWA_DEFERRED_RESUBMIT_AFTER_MS = 24 * 60 * 60 * 1000
+
+/** Unaddressable recipients are failed and skipped; bound the look-ahead. */
+const MAX_RENDER_ROUNDS = 20
 
 export function openwaBatchId(broadcastId: string, chunkIndex: number, attempt: number): string {
   return `wacrm-${broadcastId}-${chunkIndex}-${attempt}`
@@ -66,6 +78,7 @@ interface ToSendRow {
   contact_id: string | null
   status: string
   template_params: unknown
+  openwa_attempt: number | null
 }
 
 interface Outgoing {
@@ -73,6 +86,8 @@ interface Outgoing {
   chatId: string
   text: string
 }
+
+const TO_SEND_COLUMNS = 'id, broadcast_id, contact_id, status, template_params, openwa_attempt'
 
 function params(row: ToSendRow): string[] {
   return Array.isArray(row.template_params)
@@ -100,29 +115,77 @@ async function batchExists(client: OpenwaClient, sessionId: string, batchId: str
 }
 
 /**
- * Submit a broadcast's outstanding recipients to OpenWA's bulk send.
+ * Whether the account may not start batch `batchId` (null: a chunk not yet
+ * numbered) now. Blocking: any other batch of the account still open
+ * (submitted, with recipients pending), and any other written-ahead,
+ * unconfirmed batch, except that between two unconfirmed batches only the
+ * smaller id goes first, so two passes that raced each other into a claim
+ * never both wait (nor both send). Also blocking: an OpenWA broadcast send
+ * of this account less than 20 s ago (OpenWA sends a batch's first item at
+ * once, so the gap after the previous batch has to be kept here).
+ */
+export async function openwaAccountBusy(
+  db: SupabaseClient,
+  accountId: string,
+  now: Date,
+  batchId: string | null = null,
+): Promise<boolean> {
+  const open = await fetchAllPages<{ openwa_batch_id: string; openwa_submitted_at: string | null }>((from, to) =>
+    db
+      .from('broadcast_recipients')
+      .select('openwa_batch_id, openwa_submitted_at, broadcasts!inner(account_id)')
+      .eq('broadcasts.account_id', accountId)
+      .eq('status', 'pending')
+      .not('openwa_batch_id', 'is', null)
+      .order('id', { ascending: true })
+      .range(from, to),
+  )
+  const blocked = open.some(
+    (r) =>
+      r.openwa_batch_id !== batchId &&
+      (r.openwa_submitted_at !== null || batchId === null || r.openwa_batch_id < batchId),
+  )
+  if (blocked) return true
+
+  const gapStart = new Date(now.getTime() - OPENWA_BROADCAST_DELAY_MS).toISOString()
+  const { data, error } = await db
+    .from('broadcast_recipients')
+    .select('id, broadcasts!inner(account_id)')
+    .eq('broadcasts.account_id', accountId)
+    .not('openwa_batch_id', 'is', null)
+    .gt('sent_at', gapStart)
+    .limit(1)
+  if (error) throw dbError('reading the last broadcast send failed', error)
+  return (data ?? []).length > 0
+}
+
+/**
+ * Submit the next chunk of a broadcast to OpenWA's bulk send, if the
+ * account has no open batch (see {@link openwaAccountBusy}).
  *
- * In order: chunks written ahead but never confirmed are resubmitted under
- * their own batch id; then pending recipients not yet in a batch (plus, with
- * `resubmitDeferredBefore`, recipients deferred before that time) are
- * rendered — template body with the recipient's frozen params, the same
- * substitution as a Meta broadcast — and submitted in new chunks of ≤ 100
- * under the next attempt number.
+ * In order: a chunk of this broadcast written ahead but never confirmed is
+ * resubmitted under its own batch id; otherwise the oldest ≤ 100 pending
+ * recipients not yet in a batch (else, with `resubmitDeferredBefore`, the
+ * recipients deferred before that time) are rendered — template body with
+ * the recipient's frozen params, the same substitution as a Meta broadcast
+ * — claimed under a new batch id and submitted. One batch per call at most.
  *
  * Throws when the session is not connected, on a database error, and on a
- * gateway error other than a 400 (the chunk stays written ahead, so the
- * next pass retries it). Callers serialise passes with the broadcast
- * delivery lock; rows are also claimed conditionally, so an overlapping
- * pass can never put one recipient in two batches.
+ * gateway error other than a 400 duplicate or refusal (the chunk stays
+ * written ahead, so a later pass retries it). Callers serialise passes on
+ * one broadcast with the delivery lock; rows are also claimed
+ * conditionally, so an overlapping pass can never put one recipient in two
+ * batches.
  *
- * Returns how many recipients were submitted this pass, and how many of the
+ * Returns how many recipients were submitted this call, and how many of the
  * broadcast's recipients are left `deferred`.
  */
 export async function deliverOpenwaBroadcast(
   db: SupabaseClient,
   a: DeliverOpenwaBroadcastArgs,
 ): Promise<{ submitted: number; deferred: number }> {
-  const nowIso = (a.now ?? new Date()).toISOString()
+  const now = a.now ?? new Date()
+  const nowIso = now.toISOString()
 
   const { data: broadcast, error: broadcastError } = await db
     .from('broadcasts')
@@ -173,7 +236,17 @@ export async function deliverOpenwaBroadcast(
     await markSubmitted(batchId)
   }
 
-  // 1. Chunks written ahead whose submit was never confirmed: same batch id.
+  const finish = async () => {
+    const { count, error: countError } = await db
+      .from('broadcast_recipients')
+      .select('id', { count: 'exact', head: true })
+      .eq('broadcast_id', a.broadcastId)
+      .eq('status', 'deferred')
+    if (countError) throw dbError('counting deferred recipients failed', countError)
+    return { submitted, deferred: count ?? 0 }
+  }
+
+  // 1. A chunk written ahead whose submit was never confirmed: same batch id.
   const unconfirmed = await fetchAllPages<UnconfirmedRow>((from, to) =>
     db
       .from('broadcast_recipients')
@@ -186,44 +259,54 @@ export async function deliverOpenwaBroadcast(
       .order('id', { ascending: true })
       .range(from, to),
   )
-  const byBatch = new Map<string, UnconfirmedRow[]>()
-  for (const row of unconfirmed) byBatch.set(row.openwa_batch_id, [...(byBatch.get(row.openwa_batch_id) ?? []), row])
-  for (const [batchId, batchRows] of byBatch) {
-    await submit(
-      batchId,
-      batchRows.map((r) => ({ chatId: r.openwa_chat_id ?? '', text: r.openwa_text ?? '' })),
-    )
+  if (unconfirmed.length > 0) {
+    const batchId = unconfirmed[0].openwa_batch_id
+    if (!(await openwaAccountBusy(db, a.accountId, now, batchId))) {
+      await submit(
+        batchId,
+        unconfirmed
+          .filter((r) => r.openwa_batch_id === batchId)
+          .map((r) => ({ chatId: r.openwa_chat_id ?? '', text: r.openwa_text ?? '' })),
+      )
+    }
+    return finish()
   }
 
-  // 2. Recipients not in a batch yet, plus deferred ones that are due.
-  const fresh = await fetchAllPages<ToSendRow>((from, to) =>
-    db
+  // 2. One batch open per account.
+  if (await openwaAccountBusy(db, a.accountId, now)) return finish()
+
+  // 3. The next chunk: recipients not in a batch yet, else deferred ones now due.
+  const nextRows = async (): Promise<ToSendRow[]> => {
+    const { data: fresh, error: freshError } = await db
       .from('broadcast_recipients')
-      .select('id, broadcast_id, contact_id, status, template_params')
+      .select(TO_SEND_COLUMNS)
       .eq('broadcast_id', a.broadcastId)
       .eq('status', 'pending')
       .is('openwa_batch_id', null)
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })
-      .range(from, to),
-  )
-  const due = a.resubmitDeferredBefore
-    ? await fetchAllPages<ToSendRow>((from, to) =>
-        db
-          .from('broadcast_recipients')
-          .select('id, broadcast_id, contact_id, status, template_params')
-          .eq('broadcast_id', a.broadcastId)
-          .eq('status', 'deferred')
-          .lt('openwa_deferred_at', a.resubmitDeferredBefore as string)
-          .order('created_at', { ascending: true })
-          .order('id', { ascending: true })
-          .range(from, to),
-      )
-    : []
-  const toSend = [...fresh, ...due]
+      .range(0, OPENWA_BULK_MAX_MESSAGES - 1)
+    if (freshError) throw dbError('loading recipients failed', freshError)
+    if ((fresh ?? []).length > 0 || !a.resubmitDeferredBefore) return (fresh ?? []) as ToSendRow[]
+    const { data: due, error: dueError } = await db
+      .from('broadcast_recipients')
+      .select(TO_SEND_COLUMNS)
+      .eq('broadcast_id', a.broadcastId)
+      .eq('status', 'deferred')
+      .lt('openwa_deferred_at', a.resubmitDeferredBefore)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(0, OPENWA_BULK_MAX_MESSAGES - 1)
+    if (dueError) throw dbError('loading deferred recipients failed', dueError)
+    return (due ?? []) as ToSendRow[]
+  }
 
-  if (toSend.length > 0) {
-    const template = await resolveTemplateRow(db, a.accountId, broadcast.template_name, broadcast.template_language)
+  let template: Awaited<ReturnType<typeof resolveTemplateRow>> | null = null
+  for (let round = 0; round < MAX_RENDER_ROUNDS; round++) {
+    const toSend = await nextRows()
+    if (toSend.length === 0) break
+
+    template ??= await resolveTemplateRow(db, a.accountId, broadcast.template_name, broadcast.template_language)
     if (template.malformed || !template.row) {
       throw new Error(`[openwa-broadcast] template "${broadcast.template_name}" has no usable local copy`)
     }
@@ -258,58 +341,54 @@ export async function deliverOpenwaBroadcast(
         .in('id', ids)
       if (error) throw dbError('failing unaddressable recipients failed', error)
     }
+    if (outgoing.length === 0) continue
 
     // What each recipient is sent, stored before the submit so the item's
     // message.sent echo can be recognised as ours (handleOpenwaEcho).
-    for (const part of chunk(outgoing, OPENWA_BULK_MAX_MESSAGES)) {
-      const { error } = await db.from('broadcast_recipients').upsert(
-        part.map((o) => ({
-          id: o.row.id,
-          broadcast_id: o.row.broadcast_id,
-          contact_id: o.row.contact_id,
-          openwa_chat_id: o.chatId,
-          openwa_text: o.text,
-        })),
-        { onConflict: 'id' },
-      )
-      if (error) throw dbError('storing rendered texts failed', error)
-    }
+    const { error: textError } = await db.from('broadcast_recipients').upsert(
+      outgoing.map((o) => ({
+        id: o.row.id,
+        broadcast_id: o.row.broadcast_id,
+        contact_id: o.row.contact_id,
+        openwa_chat_id: o.chatId,
+        openwa_text: o.text,
+      })),
+      { onConflict: 'id' },
+    )
+    if (textError) throw dbError('storing rendered texts failed', textError)
 
-    const attempt = (await lastAttempt(db, a.broadcastId)) + 1
-    const chunks = chunk(outgoing, OPENWA_BULK_MAX_MESSAGES)
-    for (let index = 0; index < chunks.length; index++) {
-      const batchId = openwaBatchId(a.broadcastId, index, attempt)
-      const claimed = await claimForBatch(db, chunks[index], batchId, attempt)
-      if (claimed.size === 0) continue
-      await submit(
-        batchId,
-        chunks[index].filter((o) => claimed.has(o.row.id)).map((o) => ({ chatId: o.chatId, text: o.text })),
-      )
-    }
+    const chunkIndex = (await lastChunk(db, a.broadcastId)) + 1
+    const attempt = outgoing.reduce((max, o) => Math.max(max, o.row.openwa_attempt ?? 0), 0) + 1
+    const batchId = openwaBatchId(a.broadcastId, chunkIndex, attempt)
+    const claimed = await claimForBatch(db, outgoing, batchId, chunkIndex, attempt)
+    if (claimed.size === 0) break
+
+    // A pass for another broadcast of this account may have claimed a chunk
+    // meanwhile. The claim stays written ahead either way; when blocked, a
+    // later pass (the cron) submits it under this same id.
+    if (await openwaAccountBusy(db, a.accountId, now, batchId)) break
+    await submit(
+      batchId,
+      outgoing.filter((o) => claimed.has(o.row.id)).map((o) => ({ chatId: o.chatId, text: o.text })),
+    )
+    break
   }
 
-  const { count, error: countError } = await db
-    .from('broadcast_recipients')
-    .select('id', { count: 'exact', head: true })
-    .eq('broadcast_id', a.broadcastId)
-    .eq('status', 'deferred')
-  if (countError) throw dbError('counting deferred recipients failed', countError)
-
-  return { submitted, deferred: count ?? 0 }
+  return finish()
 }
 
-/** Highest attempt number used by this broadcast so far (0 if none). */
-async function lastAttempt(db: SupabaseClient, broadcastId: string): Promise<number> {
-  const rows = await fetchAllPages<{ openwa_attempt: number | null }>((from, to) =>
+/** Highest chunk number used by this broadcast so far (-1 if none). */
+async function lastChunk(db: SupabaseClient, broadcastId: string): Promise<number> {
+  const rows = await fetchAllPages<{ openwa_chunk: number | null }>((from, to) =>
     db
       .from('broadcast_recipients')
-      .select('openwa_attempt')
+      .select('openwa_chunk')
       .eq('broadcast_id', broadcastId)
-      .not('openwa_attempt', 'is', null)
+      .not('openwa_chunk', 'is', null)
       .order('id', { ascending: true })
       .range(from, to),
   )
-  return rows.reduce((max, r) => Math.max(max, r.openwa_attempt ?? 0), 0)
+  return rows.reduce((max, r) => Math.max(max, r.openwa_chunk ?? -1), -1)
 }
 
 /**
@@ -321,10 +400,12 @@ async function claimForBatch(
   db: SupabaseClient,
   part: Outgoing[],
   batchId: string,
+  chunkIndex: number,
   attempt: number,
 ): Promise<Set<string>> {
   const patch = {
     openwa_batch_id: batchId,
+    openwa_chunk: chunkIndex,
     openwa_attempt: attempt,
     openwa_submitted_at: null,
     openwa_deferred_at: null,
@@ -369,10 +450,12 @@ async function claimForBatch(
  *  (b) a recipient of this account submitted to OpenWA with no message id
  *      yet was sent this exact text in this chat. Its row then takes the
  *      echo's id (and `sent`), so later acks find it.
+ *  (c) is {@link matchBroadcastEchoByContact}, which the caller runs after
+ *      (a) and (b) miss, with the existing contact the echo resolves to.
  *
- * Known limitation of (b): a reply typed on the phone with exactly the
- * broadcast's text, to that recipient, before its broadcast item's own echo
- * arrives, is taken for the broadcast item.
+ * Known limitation of (b) and (c): a reply typed on the phone with exactly
+ * the broadcast's text, to that recipient, before its broadcast item's own
+ * echo arrives, is taken for the broadcast item.
  */
 export async function matchBroadcastEcho(
   db: SupabaseClient,
@@ -397,12 +480,44 @@ export async function matchBroadcastEcho(
     if (data) return true
   }
 
-  if (!echo.body) return false
+  return matchUnidentifiedRecipient(db, accountId, echo, 'openwa_chat_id', echo.to)
+}
+
+/**
+ * Rule 3(b) by contact, for an echo that (a) and (b) missed because
+ * `message.sent` named the chat under another spelling: §6.4.2 ("Numbers
+ * WhatsApp holds under other digits") says it names the chat the message
+ * went to, "that phone id or the contact's lid". `contactId` is the
+ * EXISTING contact the echo's recipient resolves to (looked up, never
+ * created). Same back-fill as (b).
+ */
+export async function matchBroadcastEchoByContact(
+  db: SupabaseClient,
+  accountId: string,
+  contactId: string,
+  echo: { id: string; body: string; timestamp?: number },
+): Promise<boolean | 'error'> {
+  return matchUnidentifiedRecipient(db, accountId, echo, 'contact_id', contactId)
+}
+
+/**
+ * A recipient of this account submitted to OpenWA with no message id yet,
+ * sent exactly this text, matched on `column`. Its row takes the echo's id
+ * (and `sent`), so later acks find it.
+ */
+async function matchUnidentifiedRecipient(
+  db: SupabaseClient,
+  accountId: string,
+  echo: { id: string; body: string; timestamp?: number },
+  column: 'openwa_chat_id' | 'contact_id',
+  value: string,
+): Promise<boolean | 'error'> {
+  if (!echo.body || !value) return false
   const { data: pending, error: pendingError } = await db
     .from('broadcast_recipients')
     .select('id, status, broadcasts!inner(account_id)')
     .eq('broadcasts.account_id', accountId)
-    .eq('openwa_chat_id', echo.to)
+    .eq(column, value)
     .eq('openwa_text', echo.body)
     .not('openwa_batch_id', 'is', null)
     .is('whatsapp_message_id', null)

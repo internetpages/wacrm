@@ -70,6 +70,24 @@ function phoneOf(i: number): string {
   return `1555${String(i).padStart(7, '0')}`
 }
 
+function addRecipients(broadcastId: string, count: number, from = 0) {
+  for (let i = from; i < from + count; i++) {
+    tables.contacts.push({ id: `contact-${i}`, account_id: ACCOUNT, phone: `+${phoneOf(i)}`, wa_lid: null })
+    tables.broadcast_recipients.push({
+      id: `rcpt-${String(i).padStart(3, '0')}`,
+      broadcast_id: broadcastId,
+      contact_id: `contact-${i}`,
+      status: 'pending',
+      template_params: [`Name${i}`],
+      whatsapp_message_id: null,
+      created_at: new Date(NOW.getTime() + i).toISOString(),
+      // What planBroadcastResume's `contact:contacts(phone)` embed returns;
+      // the fake does not resolve embedded selects.
+      contact: { phone: `+${phoneOf(i)}` },
+    })
+  }
+}
+
 function seed(recipients: number) {
   tables = {
     whatsapp_config: [
@@ -101,26 +119,44 @@ function seed(recipients: number) {
     contacts: [],
     broadcast_recipients: [],
   }
-  for (let i = 0; i < recipients; i++) {
-    tables.contacts.push({ id: `contact-${i}`, account_id: ACCOUNT, phone: `+${phoneOf(i)}`, wa_lid: null })
-    tables.broadcast_recipients.push({
-      id: `rcpt-${String(i).padStart(3, '0')}`,
-      broadcast_id: BROADCAST,
-      contact_id: `contact-${i}`,
-      status: 'pending',
-      template_params: [`Name${i}`],
-      whatsapp_message_id: null,
-      created_at: new Date(NOW.getTime() + i).toISOString(),
-      // What planBroadcastResume's `contact:contacts(phone)` embed returns;
-      // the fake does not resolve embedded selects.
-      contact: { phone: `+${phoneOf(i)}` },
-    })
-  }
+  addRecipients(BROADCAST, recipients)
   db = createFakeSupabase(tables) as unknown as SupabaseClient
+}
+
+/** A second broadcast of the same account, created after the first. */
+function addBroadcast(id: string, count: number, from: number) {
+  tables.broadcasts.push({ id, account_id: ACCOUNT, template_name: 'promo', template_language: 'en_US', status: 'sending' })
+  addRecipients(id, count, from)
 }
 
 function rows() {
   return tables.broadcast_recipients
+}
+
+const SECONDS = (n: number) => new Date(NOW.getTime() + n * 1000)
+
+/**
+ * GET .../batch/:batchId (docs/06 §6.4.2) for the batch as the fake holds
+ * it: `completed` with every item `sent` at `sentAt`, or `processing` with
+ * no results yet.
+ */
+function batchFromRows(status: 'completed' | 'processing', sentAt: Date) {
+  return (async (_s: string, batchId: string): Promise<OpenwaBatch> => ({
+    batchId,
+    status,
+    results:
+      status === 'processing'
+        ? []
+        : rows()
+            .filter((r) => r.openwa_batch_id === batchId)
+            .map((r, i) => ({
+              chatId: String(r.openwa_chat_id),
+              status: 'sent' as const,
+              messageId: `true_${String(r.openwa_chat_id)}_3EB0${batchId.length}${i}`,
+              sentAt: sentAt.toISOString(),
+              error: null,
+            })),
+  })) as never
 }
 
 beforeEach(() => {
@@ -131,13 +167,21 @@ beforeEach(() => {
 describe('deliverOpenwaBroadcast', () => {
   it('250 recipients go out as three bulk batches with 20s delay', async () => {
     seed(250)
-    const { client, sendBulk } = stubClient()
+    // Each batch completes; its last item went out a minute before the next cron run.
+    const { client, sendBulk } = stubClient({ getBatch: batchFromRows('completed', NOW) })
 
+    // The first pass submits one chunk only (one open batch per account).
     const res = await deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: BROADCAST, client, now: NOW })
+    expect(res).toEqual({ submitted: 100, deferred: 0 })
+    expect(sendBulk).toHaveBeenCalledTimes(1)
 
-    expect(res).toEqual({ submitted: 250, deferred: 0 })
-    expect(OPENWA_BROADCAST_DELAY_MS).toBe(20_000)
+    // The cron submits each next chunk once the previous batch has finished.
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(60), client })
+    expect(sendBulk).toHaveBeenCalledTimes(2)
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(120), client })
     expect(sendBulk).toHaveBeenCalledTimes(3)
+
+    expect(OPENWA_BROADCAST_DELAY_MS).toBe(20_000)
     const calls = sendBulk.mock.calls as unknown as [string, BulkArgs][]
     expect(calls.map(([s]) => s)).toEqual([SESSION, SESSION, SESSION])
     expect(calls.map(([, a]) => a.messages.length)).toEqual([100, 100, 50])
@@ -152,53 +196,67 @@ describe('deliverOpenwaBroadcast', () => {
     expect(calls[2][1].messages[49]).toEqual({ chatId: `${phoneOf(249)}@c.us`, text: 'Hi Name249, the sale starts today' })
 
     // Each recipient records its batch, chat and text, and stays pending until the batch reports.
-    const last = rows()[249]
-    expect(last).toMatchObject({
+    expect(rows()[249]).toMatchObject({
       status: 'pending',
       openwa_batch_id: `wacrm-${BROADCAST}-2-1`,
+      openwa_chunk: 2,
       openwa_attempt: 1,
       openwa_chat_id: `${phoneOf(249)}@c.us`,
       openwa_text: 'Hi Name249, the sale starts today',
-      openwa_submitted_at: NOW.toISOString(),
+      openwa_submitted_at: SECONDS(120).toISOString(),
     })
-    expect(rows().every((r) => r.openwa_submitted_at === NOW.toISOString())).toBe(true)
+    expect(rows()[0]).toMatchObject({ status: 'sent', openwa_submitted_at: NOW.toISOString() })
+  })
+
+  it('only one OpenWA batch is open per account', async () => {
+    seed(150)
+    addBroadcast('bc-openwa-2', 2, 150)
+    const { client, sendBulk } = stubClient()
+
+    await deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: BROADCAST, client, now: NOW })
+    // The same broadcast again, and another broadcast of the account: both wait.
+    const again = await deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: BROADCAST, client, now: SECONDS(30) })
+    const other = await deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: 'bc-openwa-2', client, now: SECONDS(30) })
+
+    expect(sendBulk).toHaveBeenCalledTimes(1)
+    expect(again).toEqual({ submitted: 0, deferred: 0 })
+    expect(other).toEqual({ submitted: 0, deferred: 0 })
+    expect(rows().filter((r) => r.openwa_batch_id).map((r) => r.openwa_batch_id)).toEqual(
+      Array(100).fill(`wacrm-${BROADCAST}-0-1`),
+    )
   })
 
   it('resubmitting a chunk reuses its batch id and treats 400 duplicate as submitted', async () => {
-    seed(250)
-    // Pass 1: chunk 0 is accepted, chunk 1 times out (the gateway may or may not have it).
+    seed(150)
+    // Pass 1: the submit times out (the gateway may or may not have the batch).
     const first = stubClient({
-      sendBulk: (async (_s: string, a: BulkArgs) => {
-        if (a.batchId === `wacrm-${BROADCAST}-1-1`) throw new OpenwaError('OpenWA gateway timed out after 15000ms', 0)
-        return { batchId: a.batchId }
+      sendBulk: (async () => {
+        throw new OpenwaError('OpenWA gateway timed out after 15000ms', 0)
       }) as never,
     })
     await expect(
       deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: BROADCAST, client: first.client, now: NOW }),
     ).rejects.toThrow(/timed out/)
-    expect(first.sendBulk).toHaveBeenCalledTimes(2)
-    expect(rows()[150]).toMatchObject({ openwa_batch_id: `wacrm-${BROADCAST}-1-1`, openwa_submitted_at: null })
-    expect(rows()[200].openwa_batch_id ?? null).toBeNull()
+    expect(rows()[50]).toMatchObject({ openwa_batch_id: `wacrm-${BROADCAST}-0-1`, openwa_submitted_at: null })
+    expect(rows()[120].openwa_batch_id ?? null).toBeNull()
 
-    // Pass 2: the gateway did get chunk 1, so its resubmit is refused as a duplicate.
+    // Pass 2: the gateway did get it, so its resubmit is refused as a duplicate.
     const second = stubClient({
       sendBulk: (async (_s: string, a: BulkArgs) => {
-        if (a.batchId === `wacrm-${BROADCAST}-1-1`) {
-          throw new OpenwaError(`Batch ${a.batchId} already exists`, 400)
-        }
-        return { batchId: a.batchId }
+        throw new OpenwaError(`Batch ID '${a.batchId}' already exists`, 400)
       }) as never,
     })
     const res = await deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: BROADCAST, client: second.client, now: NOW })
 
     const calls = second.sendBulk.mock.calls as unknown as [string, BulkArgs][]
-    expect(calls.map(([, a]) => a.batchId)).toEqual([`wacrm-${BROADCAST}-1-1`, `wacrm-${BROADCAST}-0-2`])
+    expect(calls.map(([, a]) => a.batchId)).toEqual([`wacrm-${BROADCAST}-0-1`])
     // The resubmitted chunk carries the same recipients and texts as the first try.
     expect(calls[0][1].messages).toHaveLength(100)
-    expect(calls[0][1].messages[0]).toEqual({ chatId: `${phoneOf(100)}@c.us`, text: 'Hi Name100, the sale starts today' })
-    expect(res).toEqual({ submitted: 150, deferred: 0 })
-    expect(rows()[150]).toMatchObject({ status: 'pending', openwa_batch_id: `wacrm-${BROADCAST}-1-1`, openwa_submitted_at: NOW.toISOString() })
-    expect(rows()[200]).toMatchObject({ openwa_batch_id: `wacrm-${BROADCAST}-0-2`, openwa_attempt: 2 })
+    expect(calls[0][1].messages[0]).toEqual({ chatId: `${phoneOf(0)}@c.us`, text: 'Hi Name0, the sale starts today' })
+    expect(res).toEqual({ submitted: 100, deferred: 0 })
+    expect(rows()[50]).toMatchObject({ status: 'pending', openwa_batch_id: `wacrm-${BROADCAST}-0-1`, openwa_submitted_at: NOW.toISOString() })
+    // That batch is now the account's open one: the next chunk waits for it.
+    expect(rows()[120].openwa_batch_id ?? null).toBeNull()
     expect(rows().filter((r) => r.status === 'failed')).toHaveLength(0)
   })
 
@@ -321,6 +379,7 @@ describe('Meta paths on an OpenWA account', () => {
       status: 'failed',
       error_message: 'SEND_FAILED: no such user',
       openwa_batch_id: `wacrm-${BROADCAST}-0-1`,
+      openwa_chunk: 0,
       openwa_attempt: 1,
       openwa_submitted_at: NOW.toISOString(),
     })
@@ -332,17 +391,20 @@ describe('Meta paths on an OpenWA account', () => {
 
     const calls = sendBulk.mock.calls as unknown as [string, BulkArgs][]
     expect(calls).toHaveLength(1)
-    expect(calls[0][1].batchId).toBe(`wacrm-${BROADCAST}-0-2`)
+    // A new chunk number (never reused) and the recipient's second attempt.
+    expect(calls[0][1].batchId).toBe(`wacrm-${BROADCAST}-1-2`)
     expect(calls[0][1].messages.map((m) => m.chatId)).toEqual([`${phoneOf(1)}@c.us`])
-    expect(rows()[1]).toMatchObject({ status: 'pending', error_message: null, openwa_batch_id: `wacrm-${BROADCAST}-0-2` })
+    expect(rows()[1]).toMatchObject({ status: 'pending', error_message: null, openwa_batch_id: `wacrm-${BROADCAST}-1-2` })
   })
 })
 
 describe('reconcileOpenwaBroadcasts (cron)', () => {
   function submitted(i: number, batch: string, at = NOW.toISOString()) {
+    const parts = batch.split('-')
     Object.assign(rows()[i], {
       openwa_batch_id: batch,
-      openwa_attempt: Number(batch.split('-').pop()),
+      openwa_chunk: Number(parts[parts.length - 2]),
+      openwa_attempt: Number(parts[parts.length - 1]),
       openwa_chat_id: `${phoneOf(i)}@c.us`,
       openwa_text: `Hi Name${i}, the sale starts today`,
       openwa_submitted_at: at,
@@ -435,13 +497,14 @@ describe('reconcileOpenwaBroadcasts (cron)', () => {
     const calls = sendBulk.mock.calls as unknown as [string, BulkArgs][]
     expect(calls).toHaveLength(1)
     expect(calls[0][1]).toEqual({
-      batchId: `wacrm-${BROADCAST}-0-3`,
+      batchId: `wacrm-${BROADCAST}-1-2`,
       messages: [{ chatId: `${phoneOf(1)}@c.us`, text: 'Hi Name1, the sale starts today' }],
       delayBetweenMessages: 20_000,
     })
     expect(rows()[1]).toMatchObject({
       status: 'pending',
-      openwa_batch_id: `wacrm-${BROADCAST}-0-3`,
+      openwa_batch_id: `wacrm-${BROADCAST}-1-2`,
+      openwa_attempt: 2,
       openwa_submitted_at: NOW.toISOString(),
       openwa_deferred_at: null,
     })
@@ -483,6 +546,91 @@ describe('reconcileOpenwaBroadcasts (cron)', () => {
     const calls = sendBulk.mock.calls as unknown as [string, BulkArgs][]
     expect(calls.map(([, a]) => a.batchId)).toEqual([openwaBatchId(BROADCAST, 0, 1)])
     expect(rows().every((r) => r.openwa_submitted_at === NOW.toISOString())).toBe(true)
+  })
+
+  it('cron submits the next chunk after the open batch completes', async () => {
+    seed(150)
+    const running = stubClient({ getBatch: batchFromRows('processing', NOW) })
+    await deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: BROADCAST, client: running.client, now: NOW })
+    expect(running.sendBulk).toHaveBeenCalledTimes(1)
+
+    // Still running: nothing else is submitted.
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(600), client: running.client })
+    expect(running.sendBulk).toHaveBeenCalledTimes(1)
+
+    // Completed, but its last item went out 5 s ago: the 20 s gap is kept.
+    const lastSend = SECONDS(1995)
+    const done = stubClient({ getBatch: batchFromRows('completed', lastSend) })
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(2000), client: done.client })
+    expect(done.sendBulk).not.toHaveBeenCalled()
+    expect(rows()[0]).toMatchObject({ status: 'sent', sent_at: lastSend.toISOString() })
+
+    // The next run, past the gap, submits the next chunk.
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(2030), client: done.client })
+    const calls = done.sendBulk.mock.calls as unknown as [string, BulkArgs][]
+    expect(calls.map(([, a]) => [a.batchId, a.messages.length, a.delayBetweenMessages])).toEqual([
+      [`wacrm-${BROADCAST}-1-1`, 50, 20_000],
+    ])
+  })
+
+  it('deferred resubmit waits for the open batch', async () => {
+    seed(1)
+    const dayAgo = new Date(NOW.getTime() - DAY_MS - 1000).toISOString()
+    submitted(0, openwaBatchId(BROADCAST, 0, 1), dayAgo)
+    Object.assign(rows()[0], { status: 'deferred', openwa_deferred_at: dayAgo })
+    // A later campaign of the same account has a batch running.
+    addBroadcast('bc-openwa-2', 2, 1)
+    for (const i of [1, 2]) {
+      Object.assign(rows()[i], {
+        openwa_batch_id: 'wacrm-bc-openwa-2-0-1',
+        openwa_chunk: 0,
+        openwa_attempt: 1,
+        openwa_chat_id: `${phoneOf(i)}@c.us`,
+        openwa_text: `Hi Name${i}, the sale starts today`,
+        openwa_submitted_at: NOW.toISOString(),
+      })
+    }
+
+    const running = stubClient({ getBatch: batchFromRows('processing', NOW) })
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(60), client: running.client })
+    expect(running.getBatch).toHaveBeenCalledWith(SESSION, 'wacrm-bc-openwa-2-0-1')
+    expect(running.sendBulk).not.toHaveBeenCalled()
+    expect(rows()[0].status).toBe('deferred')
+
+    const done = stubClient({ getBatch: batchFromRows('completed', NOW) })
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(120), client: done.client })
+    const calls = done.sendBulk.mock.calls as unknown as [string, BulkArgs][]
+    expect(calls.map(([, a]) => [a.batchId, a.messages.map((m) => m.chatId)])).toEqual([
+      [`wacrm-${BROADCAST}-1-2`, [`${phoneOf(0)}@c.us`]],
+    ])
+  })
+
+  it('lost batch fails its pending rows and finalises the campaign', async () => {
+    seed(2)
+    submitted(0, openwaBatchId(BROADCAST, 0, 1))
+    submitted(1, openwaBatchId(BROADCAST, 0, 1))
+    rows()[0].status = 'sent'
+    // OpenWA bulk-message.service.ts getBatchStatus: NotFoundException
+    // ("Batch '<id>' not found", 404) once the session and its batches are deleted.
+    const { sendBulk } = stubClient({
+      getBatch: (async (_s: string, id: string) => {
+        throw new OpenwaError(`Batch '${id}' not found`, 404)
+      }) as never,
+    })
+
+    const summary = await reconcileOpenwaBroadcasts(db, { now: NOW })
+
+    expect(rows()[1]).toMatchObject({ status: 'failed', error_message: 'BATCH_NOT_FOUND' })
+    expect(rows()[0].status).toBe('sent')
+    expect(summary).toMatchObject({ failed: 1 })
+    expect(sendBulk).not.toHaveBeenCalled()
+    expect(tables.broadcasts[0].status).toBe('sent')
+
+    // "Retry failed" re-sends it under a new attempt.
+    const { plan } = await planBroadcastResume(db, ACCOUNT, BROADCAST, 'failed')
+    await deliverBroadcast(db, plan)
+    const calls = sendBulk.mock.calls as unknown as [string, BulkArgs][]
+    expect(calls.map(([, a]) => a.batchId)).toEqual([`wacrm-${BROADCAST}-1-2`])
   })
 
   it('cron leaves another account alone when its session is not connected', async () => {

@@ -504,6 +504,9 @@ export interface BroadcastRecipient {
   template_params?: string[] | null;
   /** OpenWA send-bulk batch (migration 062). All NULL on Meta recipients. */
   openwa_batch_id?: string | null;
+  /** Chunk number in the batch id; grows per broadcast. */
+  openwa_chunk?: number | null;
+  /** How many times the recipient has been submitted. */
   openwa_attempt?: number | null;
   /** Chat and rendered text sent, used to recognise the item's echo. */
   openwa_chat_id?: string | null;

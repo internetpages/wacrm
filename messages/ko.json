@@ -1073,7 +1073,7 @@
       },
       "scheduleSend": {
         "openwaWarning": "Send only to people who expect to hear from you.",
-        "openwaPacing": "Messages go out from the server about 20 seconds apart. Recipients over the number's daily sending limit are sent the next day.",
+        "openwaPacing": "Messages go out from the server one at a time, at least 20 seconds apart, in batches of up to 100. The next batch starts on the next scheduled check after the previous one finishes, so a large broadcast can take hours. Recipients over the number's daily sending limit are retried a day later.",
         "title": "검토 및 전송",
         "subtitle": "브로드캐스트 이름을 입력하고 전송을 확인하세요.",
         "broadcastName": "브로드캐스트 이름",

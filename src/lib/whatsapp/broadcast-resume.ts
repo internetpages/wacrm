@@ -289,10 +289,10 @@ export async function planBroadcastResume(
 
 /**
  * The OpenWA side of {@link planBroadcastResume}. The Meta credentials are
- * never decrypted. OpenWA's bulk send picks up every pending recipient not
- * yet in a batch, so a failed recipient being retried is put back to
- * `pending` here (its batch columns cleared; its attempt number kept so the
- * next batch id is new).
+ * never decrypted. The OpenWA delivery picks up pending recipients not yet
+ * in a batch (one chunk per pass; the cron submits the rest), so a failed
+ * recipient being retried is put back to `pending` here (its batch columns
+ * cleared; its chunk and attempt numbers kept, so its next batch id is new).
  */
 async function planOpenwaResume(
   db: SupabaseClient,

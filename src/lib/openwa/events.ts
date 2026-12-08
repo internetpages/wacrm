@@ -9,14 +9,14 @@
 
 import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
-import { applyReaction, processInbound, resolveThread } from '@/lib/inbound/process-inbound'
+import { applyReaction, findContactForIdentity, processInbound, resolveThread } from '@/lib/inbound/process-inbound'
 import type { InboundIds, InboundMessage, ParsedContent } from '@/lib/inbound/types'
 import { MEDIA_MAX_BYTES } from '@/lib/storage/upload-media'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import { applyBroadcastRecipientStatus } from '@/lib/whatsapp/broadcast-recipient-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { mirrorInboundMedia, type MirrorStorage } from '@/lib/whatsapp/mirror-inbound-media'
-import { matchBroadcastEcho } from './broadcast'
+import { matchBroadcastEcho, matchBroadcastEchoByContact } from './broadcast'
 import { phoneFromChatId } from './chat-id'
 import { createOpenwaClient } from './client'
 import { matchNumberedReply, type NumberedOption } from './menu'
@@ -336,18 +336,33 @@ export async function handleOpenwaEcho(
   if (broadcastSend) return 'skipped_own_send'
 
   // The customer is the recipient, resolved by the inbound identity rules.
-  const thread = await resolveThread(
-    {
-      phone: phoneFromChatId(data.to) ?? '',
-      lid: data.to.endsWith('@lid') ? data.to : null,
-      waUserId: null,
-      waParentUserId: null,
-      waUsername: null,
-      name: '',
-    },
-    data.id,
-    { accountId: cfg.account_id, configOwnerUserId: cfg.user_id },
-  )
+  const identity = {
+    phone: phoneFromChatId(data.to) ?? '',
+    lid: data.to.endsWith('@lid') ? data.to : null,
+    waUserId: null,
+    waParentUserId: null,
+    waUsername: null,
+    name: '',
+  }
+
+  // (c) The chat may be named under the contact's lid or other digits. Look
+  // the contact up WITHOUT creating it: no existing contact means no
+  // broadcast recipient, so nothing is created before this decision.
+  const known = await findContactForIdentity(cfg.account_id, identity)
+  if (known) {
+    const byContact = await matchBroadcastEchoByContact(db, cfg.account_id, known.id, {
+      id: data.id,
+      body: data.body ?? '',
+      timestamp: data.timestamp,
+    })
+    if (byContact === 'error') return 'ignored'
+    if (byContact) return 'skipped_own_send'
+  }
+
+  const thread = await resolveThread(identity, data.id, {
+    accountId: cfg.account_id,
+    configOwnerUserId: cfg.user_id,
+  })
   if (!thread) return 'ignored'
 
   const body = data.body?.trim() ? data.body : ''

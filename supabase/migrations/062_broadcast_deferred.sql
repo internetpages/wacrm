@@ -6,10 +6,14 @@
 -- §6.4.2). The submit answers 202 with no per-item message ids, so the
 -- recipient row has to remember what it was sent and in which batch:
 --
--- 1. openwa_batch_id / openwa_attempt: the client batch id the
---    recipient went out in (`wacrm-<broadcastId>-<chunk>-<attempt>`),
+-- 1. openwa_batch_id / openwa_chunk / openwa_attempt: the client batch
+--    id the recipient went out in (`wacrm-<broadcastId>-<chunk>-<attempt>`),
 --    written BEFORE the submit so a retried submit reuses it (OpenWA
 --    refuses a duplicate batch id with 400) and can never send twice.
+--    openwa_chunk only grows per broadcast (a new chunk takes max + 1),
+--    which is what keeps every batch id of a broadcast unique.
+--    OpenWA runs each batch in its own loop at once, so wacrm keeps at most
+--    one batch open per account (src/lib/openwa/broadcast.ts).
 -- 2. openwa_chat_id / openwa_text: the chat and rendered text, so the
 --    item's `message.sent` echo (§6.6) is recognised as wacrm's own
 --    send rather than recorded as a reply typed on the phone.
@@ -27,6 +31,7 @@
 
 ALTER TABLE broadcast_recipients
   ADD COLUMN IF NOT EXISTS openwa_batch_id TEXT,
+  ADD COLUMN IF NOT EXISTS openwa_chunk INTEGER,
   ADD COLUMN IF NOT EXISTS openwa_attempt INTEGER,
   ADD COLUMN IF NOT EXISTS openwa_chat_id TEXT,
   ADD COLUMN IF NOT EXISTS openwa_text TEXT,
@@ -36,8 +41,10 @@ ALTER TABLE broadcast_recipients
 COMMENT ON COLUMN broadcast_recipients.openwa_batch_id IS
   'OpenWA send-bulk client batch id this recipient went out in. NULL '
   'for Meta recipients and OpenWA recipients not yet submitted.';
+COMMENT ON COLUMN broadcast_recipients.openwa_chunk IS
+  'Chunk number in openwa_batch_id; grows per broadcast, never reused.';
 COMMENT ON COLUMN broadcast_recipients.openwa_attempt IS
-  'Attempt number in openwa_batch_id; a resubmit uses the next one.';
+  'How many times this recipient has been submitted (attempt in openwa_batch_id).';
 COMMENT ON COLUMN broadcast_recipients.openwa_chat_id IS
   'OpenWA chat id the recipient was sent to (matches message.sent data.to).';
 COMMENT ON COLUMN broadcast_recipients.openwa_text IS
