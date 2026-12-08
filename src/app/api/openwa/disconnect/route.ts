@@ -88,7 +88,8 @@ export async function POST() {
       .eq('config_id', row.id)
     if (secretErr) console.error('[openwa/disconnect] secret delete failed:', secretErr.message)
 
-    const { error: updErr } = await supabase
+    // Service role: the openwa_* columns are server-only (migration 066).
+    const { error: updErr } = await supabaseAdmin()
       .from('whatsapp_config')
       .update({
         openwa_status: 'disconnected',

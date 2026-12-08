@@ -8,6 +8,8 @@ const USER = 'user-disconnect-1'
 
 const h = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../webhook/fake-supabase.test-helper').createFakeSupabase>,
+  // The browser-role client requireRole hands the route (migration 066 guard).
+  userDb: null as unknown as ReturnType<typeof import('../webhook/fake-supabase.test-helper').createFakeSupabase>,
   tables: {} as Record<string, Record<string, unknown>[]>,
   role: 'admin' as string,
   requiredRoles: [] as string[],
@@ -28,7 +30,7 @@ vi.mock('@/lib/auth/account', () => {
     requireRole: async (min: string) => {
       h.requiredRoles.push(min)
       if (rank[h.role] < rank[min]) throw new ForbiddenError('Insufficient role')
-      return { supabase: h.db, accountId: ACCOUNT, userId: USER, role: h.role, account: { id: ACCOUNT, name: 'A' } }
+      return { supabase: h.userDb, accountId: ACCOUNT, userId: USER, role: h.role, account: { id: ACCOUNT, name: 'A' } }
     },
     toErrorResponse: (err: Error & { status?: number }) =>
       Response.json({ error: err.message }, { status: err.status ?? 500 }),
@@ -67,6 +69,7 @@ beforeEach(() => {
     openwa_session_secrets: [{ config_id: 'cfg-1', webhook_secret: 'enc-secret' }],
   }
   h.db = createFakeSupabase(h.tables)
+  h.userDb = createFakeSupabase(h.tables, { role: 'authenticated' })
   h.role = 'admin'
   h.requiredRoles = []
   h.client = {

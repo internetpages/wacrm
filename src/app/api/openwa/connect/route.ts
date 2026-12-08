@@ -121,7 +121,7 @@ export async function POST(request: Request) {
         )
         if (restarted && status !== 'created') {
           status = 'initializing'
-          const { error: updErr } = await supabase
+          const { error: updErr } = await supabaseAdmin()
             .from('whatsapp_config')
             .update({ openwa_status: status })
             .eq('id', existing.id)
@@ -186,6 +186,8 @@ export async function POST(request: Request) {
       return gatewayFailure('createWebhook', err)
     }
 
+    // Written with the service role: channel and the openwa_* columns are
+    // server-only (migration 066), the browser-role client cannot set them.
     const openwaColumns = {
       channel: 'openwa',
       openwa_session_id: sessionId,
@@ -212,7 +214,7 @@ export async function POST(request: Request) {
             subscribed_apps_at: null,
             last_registration_error: null,
           }
-      const { error: updErr } = await supabase
+      const { error: updErr } = await supabaseAdmin()
         .from('whatsapp_config')
         .update({ ...openwaColumns, ...metaReset })
         .eq('id', existing.id)
@@ -224,7 +226,7 @@ export async function POST(request: Request) {
       }
       configId = existing.id
     } else {
-      const { data: inserted, error: insErr } = await supabase
+      const { data: inserted, error: insErr } = await supabaseAdmin()
         .from('whatsapp_config')
         .insert({ account_id: accountId, user_id: userId, status: 'disconnected', ...openwaColumns })
         .select('id')
@@ -246,7 +248,7 @@ export async function POST(request: Request) {
       // Without the secret every webhook would fail verification: undo the
       // session and unlink it so the next connect starts clean.
       await discardSession(client, sessionId, webhookId)
-      await supabase
+      await supabaseAdmin()
         .from('whatsapp_config')
         .update({ openwa_session_id: null, openwa_webhook_id: null, openwa_status: 'failed' })
         .eq('id', configId)

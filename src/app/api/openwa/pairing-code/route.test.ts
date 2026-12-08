@@ -6,6 +6,8 @@ const ACCOUNT = 'acc-pair-1'
 
 const h = vi.hoisted(() => ({
   db: null as unknown as ReturnType<typeof import('../webhook/fake-supabase.test-helper').createFakeSupabase>,
+  // The browser-role client requireRole hands the route (migration 066 guard).
+  userDb: null as unknown as ReturnType<typeof import('../webhook/fake-supabase.test-helper').createFakeSupabase>,
   tables: {} as Record<string, Record<string, unknown>[]>,
   role: 'admin' as string,
   client: {} as Record<string, ReturnType<typeof vi.fn>>,
@@ -23,7 +25,7 @@ vi.mock('@/lib/auth/account', () => {
     ForbiddenError,
     requireRole: async (min: string) => {
       if (min !== 'admin' || h.role !== 'admin') throw new ForbiddenError('Insufficient role')
-      return { supabase: h.db, accountId: ACCOUNT, userId: 'u', role: h.role, account: { id: ACCOUNT, name: 'A' } }
+      return { supabase: h.userDb, accountId: ACCOUNT, userId: 'u', role: h.role, account: { id: ACCOUNT, name: 'A' } }
     },
     toErrorResponse: (err: Error & { status?: number }) =>
       Response.json({ error: err.message }, { status: err.status ?? 500 }),
@@ -56,6 +58,7 @@ beforeEach(() => {
     whatsapp_config: [{ id: 'cfg-1', account_id: ACCOUNT, channel: 'openwa', openwa_session_id: 'sess-1', openwa_status: 'qr_ready' }],
   }
   h.db = createFakeSupabase(h.tables)
+  h.userDb = createFakeSupabase(h.tables, { role: 'authenticated' })
   h.role = 'admin'
   h.client = { requestPairingCode: vi.fn(async () => ({ code: 'ABCD-1234' })) }
 })
@@ -80,6 +83,7 @@ describe('POST /api/openwa/pairing-code', () => {
   it('is 409 when the account has no OpenWA session', async () => {
     h.tables.whatsapp_config = []
     h.db = createFakeSupabase(h.tables)
+    h.userDb = createFakeSupabase(h.tables, { role: 'authenticated' })
 
     const res = await pair({ phone: '15550001111' })
 

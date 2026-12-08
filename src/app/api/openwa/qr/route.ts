@@ -5,6 +5,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { createOpenwaClient, OpenwaError } from '@/lib/openwa/client'
 import { isOpenwaStatus } from '@/lib/openwa/session-admin'
 import { getT } from '@/lib/i18n/translate'
@@ -70,7 +71,8 @@ export async function GET() {
     }
 
     if (status !== row.openwa_status) {
-      const { error: updErr } = await supabase
+      // Service role: openwa_status is server-only (migration 066).
+      const { error: updErr } = await supabaseAdmin()
         .from('whatsapp_config')
         .update({ openwa_status: status })
         .eq('id', row.id)

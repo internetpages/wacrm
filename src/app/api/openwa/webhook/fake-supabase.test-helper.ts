@@ -7,6 +7,10 @@
  * plain `insert` into messages trips with 23505 as Postgres would), and an
  * embedded `conversations!inner` filter (`conversations.account_id`) is
  * resolved through the row's `conversation_id`.
+ *
+ * `{ role: 'authenticated' }` makes it the browser-role client a route gets
+ * from requireRole: whatsapp_config writes that set `channel` or an
+ * `openwa_*` column fail with 42501, as migration 066's trigger makes them.
  */
 
 type Row = Record<string, unknown>
@@ -15,7 +19,12 @@ export type FakeTables = Record<string, Row[]>
 /** Embedded-table filters (`conversations.account_id`) → the row's FK column. */
 const EMBED_FK: Record<string, string> = { conversations: 'conversation_id', broadcasts: 'broadcast_id' }
 
-export function createFakeSupabase(tables: FakeTables) {
+/** Columns migration 066 lets only the service role write. */
+const SERVER_ONLY_CONFIG_COLUMNS = ['channel', 'openwa_session_id', 'openwa_webhook_id', 'openwa_status', 'openwa_phone']
+const GUARD_ERROR = { code: '42501', message: 'whatsapp_config channel and openwa_* columns are set by the server only' }
+
+export function createFakeSupabase(tables: FakeTables, opts: { role?: 'service_role' | 'authenticated' } = {}) {
+  const browserRole = opts.role === 'authenticated'
   let idCounter = 0
   const uploads: { bucket: string; path: string; bytes: number; contentType?: string }[] = []
 
@@ -56,6 +65,15 @@ export function createFakeSupabase(tables: FakeTables) {
       if (op === 'insert' || op === 'upsert') return { data: written.map((r) => ({ ...r })), error: null }
       const matched = rows.filter((r) => filters.every((f) => f(r)))
       if (op === 'update') {
+        if (
+          browserRole &&
+          table === 'whatsapp_config' &&
+          matched.some((r) =>
+            SERVER_ONLY_CONFIG_COLUMNS.some((c) => c in patch && (patch[c] ?? null) !== (r[c] ?? null)),
+          )
+        ) {
+          return { data: null, error: GUARD_ERROR }
+        }
         for (const r of matched) Object.assign(r, patch)
         return { data: matched.map((r) => ({ ...r })), error: null }
       }
@@ -136,6 +154,18 @@ export function createFakeSupabase(tables: FakeTables) {
       insert: (values: Row | Row[]) => {
         op = 'insert'
         const incoming = Array.isArray(values) ? values : [values]
+        if (
+          browserRole &&
+          table === 'whatsapp_config' &&
+          incoming.some(
+            (v) =>
+              (v.channel ?? 'meta') !== 'meta' ||
+              SERVER_ONLY_CONFIG_COLUMNS.some((c) => c !== 'channel' && v[c] != null),
+          )
+        ) {
+          insertError = GUARD_ERROR
+          return builder
+        }
         // Migration 037: UNIQUE (conversation_id, message_id) WHERE message_id IS NOT NULL.
         if (
           table === 'messages' &&
