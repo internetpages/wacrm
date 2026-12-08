@@ -519,6 +519,20 @@ export interface BroadcastRecipient {
   contact?: Contact;
 }
 
+/**
+ * Per-account OpenWA send slot (migration 062, service role only): at most
+ * one bulk batch open per account. Taken through the
+ * `claim_openwa_send_slot` RPC, never by a plain insert or update.
+ */
+export interface OpenwaSendSlot {
+  account_id: string;
+  /** Token of the delivery pass holding the slot; null when free. */
+  holder: string | null;
+  /** The holder's batch once OpenWA accepted it; null until then. */
+  batch_id: string | null;
+  claimed_at: string | null;
+}
+
 // ============================================================
 // Automations (migration 006)
 // ============================================================

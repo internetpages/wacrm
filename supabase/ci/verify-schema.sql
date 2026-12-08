@@ -223,6 +223,18 @@ BEGIN
      OR to_regclass('public.idx_broadcast_recipients_openwa_echo') IS NULL THEN
     RAISE EXCEPTION 'broadcast_recipients OpenWA indexes are missing — migration 062 did not apply';
   END IF;
+  IF to_regclass('public.openwa_send_slots') IS NULL
+     OR to_regprocedure('public.claim_openwa_send_slot(uuid,text,timestamptz,timestamptz,timestamptz)') IS NULL THEN
+    RAISE EXCEPTION 'openwa_send_slots / claim_openwa_send_slot are missing — migration 062 did not apply';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'openwa_send_slots')
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.openwa_send_slots'::regclass) THEN
+    RAISE EXCEPTION 'openwa_send_slots must have RLS enabled and no policies — migration 062';
+  END IF;
+  IF has_function_privilege('anon', 'public.claim_openwa_send_slot(uuid,text,timestamptz,timestamptz,timestamptz)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.claim_openwa_send_slot(uuid,text,timestamptz,timestamptz,timestamptz)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'claim_openwa_send_slot must be service-role only — migration 062';
+  END IF;
 
   RAISE NOTICE 'schema verification passed';
 END

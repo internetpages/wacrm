@@ -17,6 +17,9 @@ const tablesWithoutDomainData = new Set([
   // Transient menu state, one row per conversation (061); conversations
   // are already checked, and the row cascades away with them.
   "openwa_menu_prompts",
+  // Per-account OpenWA send slot (062): transient lock state, no domain
+  // data, and it cascades away with the account.
+  "openwa_send_slots",
 ]);
 
 function accountScopedTables(): Set<string> {

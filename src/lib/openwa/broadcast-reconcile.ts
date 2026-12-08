@@ -18,12 +18,15 @@
  *   pending recipients become `failed` (`BATCH_NOT_FOUND`), so "Retry
  *   failed" re-sends them under a new attempt.
  *
- * Then, per account, it submits the next chunk: OpenWA runs every batch at
- * once, so an account has at most one open batch (./broadcast.ts). Once
- * none is open, the oldest `sending` OpenWA broadcast of the account with
- * work left (an unconfirmed chunk, recipients not yet submitted, or
- * recipients deferred more than a day ago) gets one delivery pass, under
- * the broadcast's delivery lock like a resume. Everything is per recipient
+ * Then, per account on OpenWA, it submits the next chunk: OpenWA runs
+ * every batch at once, so an account has at most one open batch
+ * (./broadcast.ts, the send slot of migration 062). The account's
+ * `sending` broadcasts with work left (an unconfirmed chunk, recipients not
+ * yet in a batch, or recipients deferred more than a day ago), oldest
+ * first, each get a delivery pass under the broadcast's delivery lock like
+ * a resume, until one submits. A broadcast none of whose recipients has
+ * been claimed yet is picked up too: one started while its account was
+ * busy, or whose first pass failed before it claimed anything. Everything is per recipient
  * and idempotent, so running it more or less often only changes how soon
  * results land and how long a campaign takes.
  */
@@ -101,13 +104,23 @@ export async function reconcileOpenwaBroadcasts(
   }
   if (open.length === 0 && sending.length === 0) return summary
 
-  // One session lookup per account; an account whose session is not ready
-  // (or that is no longer on OpenWA) is left for a later run.
+  // One session lookup per account; an account whose session is not ready,
+  // or that is no longer on OpenWA, is left for a later run (so a Meta
+  // campaign is never picked up and sent over OpenWA).
   const sessions = new Map<string, string | null>()
   const sessionOf = async (accountId: string): Promise<string | null> => {
     if (!sessions.has(accountId)) {
       try {
-        sessions.set(accountId, (await loadOpenwaSession(db, accountId)).sessionId)
+        const { data: config, error } = await db
+          .from('whatsapp_config')
+          .select('channel')
+          .eq('account_id', accountId)
+          .maybeSingle()
+        if (error || (config as { channel?: string } | null)?.channel !== 'openwa') {
+          sessions.set(accountId, null)
+        } else {
+          sessions.set(accountId, (await loadOpenwaSession(db, accountId)).sessionId)
+        }
       } catch {
         sessions.set(accountId, null)
       }
@@ -191,27 +204,23 @@ export async function reconcileOpenwaBroadcasts(
   }
 
   // 2. Next chunk per account, oldest broadcast first, once no batch of the
-  //    account is open (deliverOpenwaBroadcast checks, and submits ≤ 1 batch).
+  //    account is open (deliverOpenwaBroadcast takes the account's send
+  //    slot and submits ≤ 1 batch).
   const byAccount = new Map<string, string[]>()
   for (const b of sending) byAccount.set(b.account_id, [...(byAccount.get(b.account_id) ?? []), b.id])
 
   for (const [accountId, broadcastIds] of byAccount) {
     if (!(await sessionOf(accountId))) continue
     for (const broadcastId of broadcastIds) {
-      // Only broadcasts that already went through OpenWA: a stale Meta
-      // campaign is never picked up and sent over the other channel.
-      const { data: marker, error: markerError } = await db
-        .from('broadcast_recipients')
-        .select('id')
-        .eq('broadcast_id', broadcastId)
-        .not('openwa_chunk', 'is', null)
-        .limit(1)
-      if (markerError) {
+      let work: boolean
+      try {
+        work = await hasOpenwaWork(db, broadcastId, deferredCutoff)
+      } catch (err) {
         summary.errors++
-        console.error('[openwa-broadcast] broadcast lookup failed:', markerError.message)
+        console.error('[openwa-broadcast] broadcast lookup failed:', err instanceof Error ? err.message : err)
         continue
       }
-      if ((marker ?? []).length === 0) continue
+      if (!work) continue
 
       if (!(await claimBroadcastDelivery(db, accountId, broadcastId, now))) continue
       let submitted = 0
@@ -241,4 +250,40 @@ export async function reconcileOpenwaBroadcasts(
     await finalizeOpenwaBroadcastStatus(db, broadcastId)
   }
   return summary
+}
+
+/**
+ * Whether a `sending` broadcast has something to submit: recipients pending
+ * in no batch yet (whether or not any of its rows was ever claimed), a
+ * written-ahead chunk never confirmed, or recipients deferred before
+ * `deferredCutoff`.
+ */
+async function hasOpenwaWork(db: SupabaseClient, broadcastId: string, deferredCutoff: string): Promise<boolean> {
+  const probes = [
+    db
+      .from('broadcast_recipients')
+      .select('id')
+      .eq('broadcast_id', broadcastId)
+      .eq('status', 'pending')
+      .is('openwa_batch_id', null),
+    db
+      .from('broadcast_recipients')
+      .select('id')
+      .eq('broadcast_id', broadcastId)
+      .eq('status', 'pending')
+      .not('openwa_batch_id', 'is', null)
+      .is('openwa_submitted_at', null),
+    db
+      .from('broadcast_recipients')
+      .select('id')
+      .eq('broadcast_id', broadcastId)
+      .eq('status', 'deferred')
+      .lt('openwa_deferred_at', deferredCutoff),
+  ]
+  for (const probe of probes) {
+    const { data, error } = await probe.limit(1)
+    if (error) throw new Error(error.message)
+    if ((data ?? []).length > 0) return true
+  }
+  return false
 }

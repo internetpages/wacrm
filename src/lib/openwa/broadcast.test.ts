@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   decrypt: vi.fn(() => 'plain-meta-token'),
   sendTemplateMessage: vi.fn(),
   client: null as unknown,
+  /** Runs before a delivery pass renders its chunk (after its busy check). */
+  beforeRender: null as null | ((templateName: string) => Promise<void>),
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({ decrypt: h.decrypt, encrypt: (v: string) => v }))
@@ -33,6 +35,16 @@ vi.mock('@/lib/whatsapp/broadcast-resume', async (importOriginal) => {
     ...actual,
     claimBroadcastDelivery: vi.fn(async () => true),
     releaseBroadcastDelivery: vi.fn(async () => {}),
+  }
+})
+vi.mock('@/lib/whatsapp/template-body', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/whatsapp/template-body')>()
+  return {
+    ...actual,
+    resolveTemplateRow: async (...a: Parameters<typeof actual.resolveTemplateRow>) => {
+      await h.beforeRender?.(a[2])
+      return actual.resolveTemplateRow(...a)
+    },
   }
 })
 vi.mock('./client', async (importOriginal) => {
@@ -160,6 +172,7 @@ function batchFromRows(status: 'completed' | 'processing', sentAt: Date) {
 }
 
 beforeEach(() => {
+  h.beforeRender = null
   h.decrypt.mockClear()
   h.sendTemplateMessage.mockReset()
 })
@@ -224,6 +237,79 @@ describe('deliverOpenwaBroadcast', () => {
     expect(rows().filter((r) => r.openwa_batch_id).map((r) => r.openwa_batch_id)).toEqual(
       Array(100).fill(`wacrm-${BROADCAST}-0-1`),
     )
+
+    // bc-openwa-2 never got a row claimed. Once the open batch completes, the
+    // cron sends the account's oldest broadcast first (the rest of
+    // bc-openwa-1), then, after that batch, the waiting one.
+    const done = stubClient({ getBatch: batchFromRows('completed', SECONDS(2000)) })
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(2100), client: done.client })
+    await reconcileOpenwaBroadcasts(db, { now: SECONDS(4200), client: done.client })
+    const calls = done.sendBulk.mock.calls as unknown as [string, BulkArgs][]
+    expect(calls.map(([, a]) => [a.batchId, a.messages.length])).toEqual([
+      [`wacrm-${BROADCAST}-1-1`, 50],
+      ['wacrm-bc-openwa-2-0-1', 2],
+    ])
+    expect(rows().filter((r) => r.broadcast_id === 'bc-openwa-2').map((r) => r.openwa_submitted_at)).toEqual([
+      SECONDS(4200).toISOString(),
+      SECONDS(4200).toISOString(),
+    ])
+  })
+
+  it('two concurrent passes on one account submit only one batch', async () => {
+    // Both orders of the two broadcast ids, so no id order can decide it.
+    for (const [first, second] of [
+      ['bc-openwa-2', BROADCAST],
+      [BROADCAST, 'bc-openwa-2'],
+    ]) {
+      seed(3)
+      addBroadcast('bc-openwa-2', 3, 3)
+      // Pass identity at the render step comes from the template name.
+      tables.broadcasts[1].template_name = 'promo_b'
+      tables.message_templates.push({ ...tables.message_templates[0], id: 'tpl-bc-b', name: 'promo_b' })
+      const templateOf = (bc: string) => (bc === BROADCAST ? 'promo' : 'promo_b')
+
+      const gate = () => {
+        let open!: () => void
+        const promise = new Promise<void>((r) => (open = r))
+        return { promise, open }
+      }
+      const firstSettled = gate()
+      const secondSettled = gate()
+      const secondAtRender = gate()
+      const firstInSubmit = gate()
+
+      // The interleaving under review: both passes get past the busy check
+      // (no batch of the account open yet), then the first submits while
+      // the second claims and checks again before the first's submit is
+      // confirmed. A pass refused earlier settles, which opens its gates.
+      h.beforeRender = async (template) => {
+        if (template === templateOf(first)) {
+          await Promise.race([secondAtRender.promise, secondSettled.promise])
+        } else {
+          secondAtRender.open()
+          await Promise.race([firstInSubmit.promise, firstSettled.promise])
+        }
+      }
+      const { client, sendBulk } = stubClient({
+        sendBulk: (async (_s: string, a: BulkArgs) => {
+          if (a.batchId?.startsWith(`wacrm-${first}-`)) {
+            firstInSubmit.open()
+            await secondSettled.promise
+          }
+          return { batchId: a.batchId }
+        }) as never,
+      })
+
+      const pass = (broadcastId: string, settled: { open: () => void }) =>
+        deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId, client, now: NOW }).finally(settled.open)
+      const results = await Promise.all([pass(first, firstSettled), pass(second, secondSettled)])
+
+      expect(sendBulk).toHaveBeenCalledTimes(1)
+      expect(results.map((r) => r.submitted).sort()).toEqual([0, 3])
+      // Only one broadcast's rows are in a batch; the other's wait, unclaimed.
+      const claimed = new Set(rows().filter((r) => r.openwa_batch_id).map((r) => r.broadcast_id))
+      expect(claimed.size).toBe(1)
+    }
   })
 
   it('resubmitting a chunk reuses its batch id and treats 400 duplicate as submitted', async () => {
@@ -321,10 +407,12 @@ describe('Meta paths on an OpenWA account', () => {
     seed(0)
     const { sendBulk } = stubClient()
     // create_broadcast_with_recipients (migration 049), modelled on the fake's tables.
+    const fakeRpc = (db as unknown as { rpc: (name: string, args: unknown) => unknown }).rpc
     ;(db as unknown as { rpc: unknown }).rpc = async (
-      _name: string,
+      name: string,
       args: { p_contact_ids: string[]; p_template_params: string[][] },
     ) => {
+      if (name !== 'create_broadcast_with_recipients') return fakeRpc(name, args)
       tables.broadcasts.push({ id: 'bc-api', account_id: ACCOUNT, template_name: 'promo', template_language: 'en_US', status: 'sending' })
       const data = args.p_contact_ids.map((contactId, i) => {
         const id = `rcpt-api-${i}`

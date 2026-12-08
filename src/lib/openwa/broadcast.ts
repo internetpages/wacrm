@@ -18,10 +18,12 @@
  *   bulk-message.service.ts calculateDelay). OpenWA runs every batch at once
  *   in its own loop, with no queue per session, so two open batches would
  *   interleave their sends. Hence AT MOST ONE OPEN BATCH PER ACCOUNT, across
- *   all its broadcasts and resubmits: a pass submits one chunk, only while
- *   no other batch of the account is open and the account's last broadcast
- *   send is at least 20 s old. The cron (./broadcast-reconcile.ts) submits
- *   the next chunk once the open batch has finished.
+ *   all its broadcasts and resubmits. A pass first takes the account's send
+ *   slot (migration 062 `claim_openwa_send_slot`, atomic in the database, so
+ *   two concurrent passes never both get it), then submits one chunk, only
+ *   while no other batch of the account is open and the account's last
+ *   broadcast send is at least 20 s old. The cron (./broadcast-reconcile.ts)
+ *   submits the next chunk once the open batch has finished.
  * - Items the daily cap refuses show up in `GET .../batch/:batchId` as
  *   failed `SEND_PACING_LIMITED`; the cron marks them `deferred` and
  *   resubmits them a day later through this module.
@@ -34,9 +36,11 @@
  * batch reports it.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { chunk, fetchAllInChunks, fetchAllPages } from '@/lib/supabase/paged-query'
 import { resolveTemplateRow, templateContentText } from '@/lib/whatsapp/template-body'
+import type { OpenwaSendSlot } from '@/types'
 import { loadOpenwaSession } from './account'
 import { chatIdForContact } from './chat-id'
 import { createOpenwaClient, OPENWA_BULK_MAX_MESSAGES, OpenwaError, type OpenwaClient } from './client'
@@ -47,6 +51,16 @@ export const OPENWA_BROADCAST_DELAY_MS = 20_000
 
 /** How long a pacing-deferred recipient waits before it is resubmitted. */
 export const OPENWA_DEFERRED_RESUBMIT_AFTER_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Send slot staleness (migration 062). A pass that took the slot and has
+ * not confirmed a submit is overtaken after 2 min, well past the 15 s
+ * OpenWA client timeout, so only a pass that died (a killed serverless
+ * invocation) loses it. A confirmed batch holds it until it has no pending
+ * recipient, or for 1 h at most (100 messages at ~22 s take ~37 min).
+ */
+export const OPENWA_SLOT_UNCONFIRMED_STALE_MS = 2 * 60 * 1000
+export const OPENWA_SLOT_CONFIRMED_STALE_MS = 60 * 60 * 1000
 
 /** Unaddressable recipients are failed and skipped; bound the look-ahead. */
 const MAX_RENDER_ROUNDS = 20
@@ -115,20 +129,52 @@ async function batchExists(client: OpenwaClient, sessionId: string, batchId: str
 }
 
 /**
- * Whether the account may not start batch `batchId` (null: a chunk not yet
- * numbered) now. Blocking: any other batch of the account still open
- * (submitted, with recipients pending), and any other written-ahead,
- * unconfirmed batch, except that between two unconfirmed batches only the
- * smaller id goes first, so two passes that raced each other into a claim
- * never both wait (nor both send). Also blocking: an OpenWA broadcast send
- * of this account less than 20 s ago (OpenWA sends a batch's first item at
- * once, so the gap after the previous batch has to be kept here).
+ * Take the account's send slot for this pass (migration 062). False while
+ * another live pass holds it or its confirmed batch is still open.
+ */
+async function claimSendSlot(db: SupabaseClient, accountId: string, holder: string, now: Date): Promise<boolean> {
+  const { data, error } = await db.rpc('claim_openwa_send_slot', {
+    p_account_id: accountId,
+    p_holder: holder,
+    p_now: now.toISOString(),
+    p_unconfirmed_before: new Date(now.getTime() - OPENWA_SLOT_UNCONFIRMED_STALE_MS).toISOString(),
+    p_confirmed_before: new Date(now.getTime() - OPENWA_SLOT_CONFIRMED_STALE_MS).toISOString(),
+  })
+  if (error) throw dbError('claiming the send slot failed', error)
+  return data === true
+}
+
+/**
+ * End this pass's hold on the slot: keep it for `batchId` once that batch
+ * was confirmed (it frees itself when the batch has no pending recipient),
+ * else release it. Failures are logged, not thrown: a slot left behind goes
+ * stale (OPENWA_SLOT_UNCONFIRMED_STALE_MS), and a confirmed batch's rows
+ * hold the account through {@link openwaAccountBusy} meanwhile.
+ */
+async function settleSendSlot(db: SupabaseClient, accountId: string, holder: string, batchId: string | null) {
+  const patch: Partial<OpenwaSendSlot> = batchId
+    ? { batch_id: batchId }
+    : { holder: null, batch_id: null, claimed_at: null }
+  const { error } = await db.from('openwa_send_slots').update(patch).eq('account_id', accountId).eq('holder', holder)
+  if (error) console.error('[openwa-broadcast] settling the send slot failed:', error.message)
+}
+
+/**
+ * Whether the account may not submit now. `ownBatchId` is the written-ahead
+ * batch this pass resubmits, or null for a new chunk. Blocking: another
+ * batch of the account still open (submitted, with recipients pending);
+ * for a new chunk also any written-ahead, unconfirmed batch (its submit may
+ * have landed, so it is retried before anything new goes out). Also
+ * blocking: an OpenWA broadcast send of this account less than 20 s ago
+ * (OpenWA sends a batch's first item at once, so the gap after the
+ * previous batch has to be kept here). Concurrent passes are kept apart by
+ * the send slot, not by this read.
  */
 export async function openwaAccountBusy(
   db: SupabaseClient,
   accountId: string,
   now: Date,
-  batchId: string | null = null,
+  ownBatchId: string | null = null,
 ): Promise<boolean> {
   const open = await fetchAllPages<{ openwa_batch_id: string; openwa_submitted_at: string | null }>((from, to) =>
     db
@@ -141,9 +187,7 @@ export async function openwaAccountBusy(
       .range(from, to),
   )
   const blocked = open.some(
-    (r) =>
-      r.openwa_batch_id !== batchId &&
-      (r.openwa_submitted_at !== null || batchId === null || r.openwa_batch_id < batchId),
+    (r) => r.openwa_batch_id !== ownBatchId && (r.openwa_submitted_at !== null || ownBatchId === null),
   )
   if (blocked) return true
 
@@ -160,8 +204,9 @@ export async function openwaAccountBusy(
 }
 
 /**
- * Submit the next chunk of a broadcast to OpenWA's bulk send, if the
- * account has no open batch (see {@link openwaAccountBusy}).
+ * Submit the next chunk of a broadcast to OpenWA's bulk send, if this pass
+ * gets the account's send slot and the account has no open batch (see
+ * {@link openwaAccountBusy}).
  *
  * In order: a chunk of this broadcast written ahead but never confirmed is
  * resubmitted under its own batch id; otherwise the oldest ≤ 100 pending
@@ -172,10 +217,10 @@ export async function openwaAccountBusy(
  *
  * Throws when the session is not connected, on a database error, and on a
  * gateway error other than a 400 duplicate or refusal (the chunk stays
- * written ahead, so a later pass retries it). Callers serialise passes on
- * one broadcast with the delivery lock; rows are also claimed
- * conditionally, so an overlapping pass can never put one recipient in two
- * batches.
+ * written ahead, so a later pass retries it; the slot is released). Callers
+ * serialise passes on one broadcast with the delivery lock; rows are also
+ * claimed conditionally, so an overlapping pass can never put one
+ * recipient in two batches.
  *
  * Returns how many recipients were submitted this call, and how many of the
  * broadcast's recipients are left `deferred`.
@@ -195,6 +240,7 @@ export async function deliverOpenwaBroadcast(
     .maybeSingle()
   if (broadcastError) throw dbError('broadcast lookup failed', broadcastError)
   if (!broadcast) throw new Error('[openwa-broadcast] broadcast not found')
+  const { template_name: templateName, template_language: templateLanguage } = broadcast
 
   const { sessionId } = await loadOpenwaSession(db, a.accountId)
   const client = a.client ?? createOpenwaClient()
@@ -212,14 +258,15 @@ export async function deliverOpenwaBroadcast(
     submitted += data?.length ?? 0
   }
 
-  const submit = async (batchId: string, messages: { chatId: string; text: string }[]) => {
+  /** True once OpenWA holds the batch (accepted now, or a duplicate of an earlier submit). */
+  const submit = async (batchId: string, messages: { chatId: string; text: string }[]): Promise<boolean> => {
     try {
       await client.sendBulk(sessionId, { batchId, messages, delayBetweenMessages: OPENWA_BROADCAST_DELAY_MS })
     } catch (err) {
       if (!(err instanceof OpenwaError) || err.status !== 400) throw err
       if (await batchExists(client, sessionId, batchId)) {
         await markSubmitted(batchId)
-        return
+        return true
       }
       // §6.4.2 also answers 400 for "session not active": transient, so the
       // chunk stays written ahead and a later pass retries it.
@@ -231,9 +278,10 @@ export async function deliverOpenwaBroadcast(
         .eq('openwa_batch_id', batchId)
         .eq('status', 'pending')
       if (error) throw dbError('failing a refused batch failed', error)
-      return
+      return false
     }
     await markSubmitted(batchId)
+    return true
   }
 
   const finish = async () => {
@@ -246,135 +294,143 @@ export async function deliverOpenwaBroadcast(
     return { submitted, deferred: count ?? 0 }
   }
 
-  // 1. A chunk written ahead whose submit was never confirmed: same batch id.
-  const unconfirmed = await fetchAllPages<UnconfirmedRow>((from, to) =>
-    db
-      .from('broadcast_recipients')
-      .select('id, openwa_batch_id, openwa_chat_id, openwa_text')
-      .eq('broadcast_id', a.broadcastId)
-      .eq('status', 'pending')
-      .not('openwa_batch_id', 'is', null)
-      .is('openwa_submitted_at', null)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-      .range(from, to),
-  )
-  if (unconfirmed.length > 0) {
-    const batchId = unconfirmed[0].openwa_batch_id
-    if (!(await openwaAccountBusy(db, a.accountId, now, batchId))) {
-      await submit(
+  // The account's send slot: only its holder submits.
+  const holder = randomUUID()
+  if (!(await claimSendSlot(db, a.accountId, holder, now))) return finish()
+  let confirmedBatch: string | null = null
+  try {
+    confirmedBatch = await submitOneBatch()
+  } finally {
+    await settleSendSlot(db, a.accountId, holder, confirmedBatch)
+  }
+  return finish()
+
+  /** At most one batch; returns its id once OpenWA holds it. */
+  async function submitOneBatch(): Promise<string | null> {
+    // 1. A chunk written ahead whose submit was never confirmed: same batch id.
+    const unconfirmed = await fetchAllPages<UnconfirmedRow>((from, to) =>
+      db
+        .from('broadcast_recipients')
+        .select('id, openwa_batch_id, openwa_chat_id, openwa_text')
+        .eq('broadcast_id', a.broadcastId)
+        .eq('status', 'pending')
+        .not('openwa_batch_id', 'is', null)
+        .is('openwa_submitted_at', null)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to),
+    )
+    if (unconfirmed.length > 0) {
+      const batchId = unconfirmed[0].openwa_batch_id
+      if (await openwaAccountBusy(db, a.accountId, now, batchId)) return null
+      const held = await submit(
         batchId,
         unconfirmed
           .filter((r) => r.openwa_batch_id === batchId)
           .map((r) => ({ chatId: r.openwa_chat_id ?? '', text: r.openwa_text ?? '' })),
       )
-    }
-    return finish()
-  }
-
-  // 2. One batch open per account.
-  if (await openwaAccountBusy(db, a.accountId, now)) return finish()
-
-  // 3. The next chunk: recipients not in a batch yet, else deferred ones now due.
-  const nextRows = async (): Promise<ToSendRow[]> => {
-    const { data: fresh, error: freshError } = await db
-      .from('broadcast_recipients')
-      .select(TO_SEND_COLUMNS)
-      .eq('broadcast_id', a.broadcastId)
-      .eq('status', 'pending')
-      .is('openwa_batch_id', null)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-      .range(0, OPENWA_BULK_MAX_MESSAGES - 1)
-    if (freshError) throw dbError('loading recipients failed', freshError)
-    if ((fresh ?? []).length > 0 || !a.resubmitDeferredBefore) return (fresh ?? []) as ToSendRow[]
-    const { data: due, error: dueError } = await db
-      .from('broadcast_recipients')
-      .select(TO_SEND_COLUMNS)
-      .eq('broadcast_id', a.broadcastId)
-      .eq('status', 'deferred')
-      .lt('openwa_deferred_at', a.resubmitDeferredBefore)
-      .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-      .range(0, OPENWA_BULK_MAX_MESSAGES - 1)
-    if (dueError) throw dbError('loading deferred recipients failed', dueError)
-    return (due ?? []) as ToSendRow[]
-  }
-
-  let template: Awaited<ReturnType<typeof resolveTemplateRow>> | null = null
-  for (let round = 0; round < MAX_RENDER_ROUNDS; round++) {
-    const toSend = await nextRows()
-    if (toSend.length === 0) break
-
-    template ??= await resolveTemplateRow(db, a.accountId, broadcast.template_name, broadcast.template_language)
-    if (template.malformed || !template.row) {
-      throw new Error(`[openwa-broadcast] template "${broadcast.template_name}" has no usable local copy`)
+      return held ? batchId : null
     }
 
-    const contactIds = [...new Set(toSend.map((r) => r.contact_id).filter((id): id is string => !!id))]
-    const contacts = await fetchAllInChunks<{ id: string; phone: string | null; wa_lid: string | null }, string>(
-      contactIds,
-      (slice, from, to) =>
-        db.from('contacts').select('id, phone, wa_lid').in('id', slice).order('id').range(from, to),
-    )
-    const contactById = new Map(contacts.map((c) => [c.id, c]))
+    // 2. One batch open per account.
+    if (await openwaAccountBusy(db, a.accountId, now)) return null
 
-    const outgoing: Outgoing[] = []
-    const unaddressable: string[] = []
-    for (const row of toSend) {
-      const contact = row.contact_id ? contactById.get(row.contact_id) : undefined
-      let chatId: string | null = null
-      try {
-        chatId = contact ? chatIdForContact(contact) : null
-      } catch {
-        chatId = null
-      }
-      const text = templateContentText(template.row, params(row))
-      if (!chatId || !text) unaddressable.push(row.id)
-      else outgoing.push({ row, chatId, text })
-    }
-
-    for (const ids of chunk(unaddressable)) {
-      const { error } = await db
+    // 3. The next chunk: recipients not in a batch yet, else deferred ones now due.
+    const nextRows = async (): Promise<ToSendRow[]> => {
+      const { data: fresh, error: freshError } = await db
         .from('broadcast_recipients')
-        .update({ status: 'failed', error_message: 'No valid phone number on contact' })
-        .in('id', ids)
-      if (error) throw dbError('failing unaddressable recipients failed', error)
+        .select(TO_SEND_COLUMNS)
+        .eq('broadcast_id', a.broadcastId)
+        .eq('status', 'pending')
+        .is('openwa_batch_id', null)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(0, OPENWA_BULK_MAX_MESSAGES - 1)
+      if (freshError) throw dbError('loading recipients failed', freshError)
+      if ((fresh ?? []).length > 0 || !a.resubmitDeferredBefore) return (fresh ?? []) as ToSendRow[]
+      const { data: due, error: dueError } = await db
+        .from('broadcast_recipients')
+        .select(TO_SEND_COLUMNS)
+        .eq('broadcast_id', a.broadcastId)
+        .eq('status', 'deferred')
+        .lt('openwa_deferred_at', a.resubmitDeferredBefore)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(0, OPENWA_BULK_MAX_MESSAGES - 1)
+      if (dueError) throw dbError('loading deferred recipients failed', dueError)
+      return (due ?? []) as ToSendRow[]
     }
-    if (outgoing.length === 0) continue
 
-    // What each recipient is sent, stored before the submit so the item's
-    // message.sent echo can be recognised as ours (handleOpenwaEcho).
-    const { error: textError } = await db.from('broadcast_recipients').upsert(
-      outgoing.map((o) => ({
-        id: o.row.id,
-        broadcast_id: o.row.broadcast_id,
-        contact_id: o.row.contact_id,
-        openwa_chat_id: o.chatId,
-        openwa_text: o.text,
-      })),
-      { onConflict: 'id' },
-    )
-    if (textError) throw dbError('storing rendered texts failed', textError)
+    let template: Awaited<ReturnType<typeof resolveTemplateRow>> | null = null
+    for (let round = 0; round < MAX_RENDER_ROUNDS; round++) {
+      const toSend = await nextRows()
+      if (toSend.length === 0) break
 
-    const chunkIndex = (await lastChunk(db, a.broadcastId)) + 1
-    const attempt = outgoing.reduce((max, o) => Math.max(max, o.row.openwa_attempt ?? 0), 0) + 1
-    const batchId = openwaBatchId(a.broadcastId, chunkIndex, attempt)
-    const claimed = await claimForBatch(db, outgoing, batchId, chunkIndex, attempt)
-    if (claimed.size === 0) break
+      template ??= await resolveTemplateRow(db, a.accountId, templateName, templateLanguage)
+      if (template.malformed || !template.row) {
+        throw new Error(`[openwa-broadcast] template "${templateName}" has no usable local copy`)
+      }
 
-    // A pass for another broadcast of this account may have claimed a chunk
-    // meanwhile. The claim stays written ahead either way; when blocked, a
-    // later pass (the cron) submits it under this same id.
-    if (await openwaAccountBusy(db, a.accountId, now, batchId)) break
-    await submit(
-      batchId,
-      outgoing.filter((o) => claimed.has(o.row.id)).map((o) => ({ chatId: o.chatId, text: o.text })),
-    )
-    break
+      const contactIds = [...new Set(toSend.map((r) => r.contact_id).filter((id): id is string => !!id))]
+      const contacts = await fetchAllInChunks<{ id: string; phone: string | null; wa_lid: string | null }, string>(
+        contactIds,
+        (slice, from, to) =>
+          db.from('contacts').select('id, phone, wa_lid').in('id', slice).order('id').range(from, to),
+      )
+      const contactById = new Map(contacts.map((c) => [c.id, c]))
+
+      const outgoing: Outgoing[] = []
+      const unaddressable: string[] = []
+      for (const row of toSend) {
+        const contact = row.contact_id ? contactById.get(row.contact_id) : undefined
+        let chatId: string | null = null
+        try {
+          chatId = contact ? chatIdForContact(contact) : null
+        } catch {
+          chatId = null
+        }
+        const text = templateContentText(template.row, params(row))
+        if (!chatId || !text) unaddressable.push(row.id)
+        else outgoing.push({ row, chatId, text })
+      }
+
+      for (const ids of chunk(unaddressable)) {
+        const { error } = await db
+          .from('broadcast_recipients')
+          .update({ status: 'failed', error_message: 'No valid phone number on contact' })
+          .in('id', ids)
+        if (error) throw dbError('failing unaddressable recipients failed', error)
+      }
+      if (outgoing.length === 0) continue
+
+      // What each recipient is sent, stored before the submit so the item's
+      // message.sent echo can be recognised as ours (handleOpenwaEcho).
+      const { error: textError } = await db.from('broadcast_recipients').upsert(
+        outgoing.map((o) => ({
+          id: o.row.id,
+          broadcast_id: o.row.broadcast_id,
+          contact_id: o.row.contact_id,
+          openwa_chat_id: o.chatId,
+          openwa_text: o.text,
+        })),
+        { onConflict: 'id' },
+      )
+      if (textError) throw dbError('storing rendered texts failed', textError)
+
+      const chunkIndex = (await lastChunk(db, a.broadcastId)) + 1
+      const attempt = outgoing.reduce((max, o) => Math.max(max, o.row.openwa_attempt ?? 0), 0) + 1
+      const batchId = openwaBatchId(a.broadcastId, chunkIndex, attempt)
+      const claimed = await claimForBatch(db, outgoing, batchId, chunkIndex, attempt)
+      if (claimed.size === 0) return null
+
+      const held = await submit(
+        batchId,
+        outgoing.filter((o) => claimed.has(o.row.id)).map((o) => ({ chatId: o.chatId, text: o.text })),
+      )
+      return held ? batchId : null
+    }
+    return null
   }
-
-  return finish()
 }
 
 /** Highest chunk number used by this broadcast so far (-1 if none). */

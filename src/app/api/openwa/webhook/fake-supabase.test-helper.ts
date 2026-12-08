@@ -178,7 +178,10 @@ export function createFakeSupabase(tables: FakeTables) {
 
   return {
     from,
-    rpc: async () => ({ data: null, error: null }),
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      if (name === 'claim_openwa_send_slot') return { data: claimOpenwaSendSlot(tables, args), error: null }
+      return { data: null, error: null }
+    },
     storage: {
       from(bucket: string) {
         return {
@@ -192,4 +195,31 @@ export function createFakeSupabase(tables: FakeTables) {
     },
     uploads,
   }
+}
+
+/**
+ * claim_openwa_send_slot (migration 062) over the fake's tables. It runs
+ * with no await, so like the SQL function's row lock, no other fake query
+ * interleaves with it.
+ */
+function claimOpenwaSendSlot(tables: FakeTables, args: Record<string, unknown>): boolean {
+  const slots = (tables.openwa_send_slots ??= [])
+  let slot = slots.find((s) => s.account_id === args.p_account_id)
+  if (!slot) {
+    slot = { account_id: args.p_account_id, holder: null, batch_id: null, claimed_at: null }
+    slots.push(slot)
+  }
+  if (slot.holder != null) {
+    const claimedAt = String(slot.claimed_at)
+    if (slot.batch_id == null) {
+      if (claimedAt >= String(args.p_unconfirmed_before)) return false
+    } else if (
+      claimedAt >= String(args.p_confirmed_before) &&
+      (tables.broadcast_recipients ?? []).some((r) => r.openwa_batch_id === slot.batch_id && r.status === 'pending')
+    ) {
+      return false
+    }
+  }
+  Object.assign(slot, { holder: args.p_holder, batch_id: null, claimed_at: args.p_now })
+  return true
 }
