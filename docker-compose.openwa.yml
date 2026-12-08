@@ -1,0 +1,121 @@
+# wacrm + OpenWA (unofficial WhatsApp Web gateway) on one Docker network.
+#
+#   docker compose -f docker-compose.openwa.yml --env-file .env.local up --build -d
+#
+# Setup, the admin key, ban risk, backups and the cron: docs/openwa.md.
+#
+# - wacrm reaches OpenWA at http://openwa:2785 (OPENWA_BASE_URL below).
+# - OpenWA delivers webhooks to http://wacrm:3000/api/openwa/webhook
+#   (OPENWA_WEBHOOK_BASE_URL below). OpenWA's SSRF guard refuses webhook URLs
+#   that resolve to private addresses, so the `wacrm` host is allow-listed
+#   with SSRF_ALLOWED_HOSTS rather than turning the guard off.
+# - Supabase stays external, as in docker-compose.yml.
+#
+# The OpenWA service follows OpenWA's own docker-compose.yml (service
+# `openwa-api`): same hardening, port, data path and health check. It runs
+# the published image instead of building OpenWA from source.
+
+name: wacrm-openwa
+
+services:
+  wacrm:
+    build:
+      context: .
+      # NEXT_PUBLIC_* are inlined at build time: pass them with
+      # `--env-file .env.local` and rebuild after changing any of them.
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
+        NEXT_PUBLIC_APP_LOCALE: ${NEXT_PUBLIC_APP_LOCALE:-en}
+    # Runtime (server-only) secrets, never baked into the image. Holds
+    # OPENWA_API_KEY (OpenWA's admin key, see docs/openwa.md).
+    env_file:
+      - ${WACRM_ENV_FILE:-.env.local}
+    # `environment` wins over env_file: these are fixed by this topology.
+    environment:
+      PORT: 3000
+      OPENWA_BASE_URL: http://openwa:2785
+      # Server-only. NEXT_PUBLIC_SITE_URL stays the address browsers use;
+      # OpenWA reaches this container by its service name.
+      OPENWA_WEBHOOK_BASE_URL: http://wacrm:3000
+    ports:
+      - '${HOST_PORT:-3000}:3000'
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:3000').then((r)=>process.exit(r.ok||r.status<500?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  openwa:
+    # Published multi-arch image (OpenWA README, "To run a published image").
+    # Pin a release in production: OPENWA_IMAGE=ghcr.io/rmyndharis/openwa:<version>
+    image: ${OPENWA_IMAGE:-ghcr.io/rmyndharis/openwa:latest}
+    # Fixed name so `docker exec openwa-api cat /app/data/.api-key` works.
+    container_name: openwa-api
+    restart: unless-stopped
+    # Room for OpenWA's ordered shutdown (Chromium, DB close, webhook drain).
+    stop_grace_period: 90s
+    # Hardening as in OpenWA's docker-compose.yml: Chromium runs --no-sandbox,
+    # so the container is the confinement boundary.
+    security_opt:
+      - 'no-new-privileges:true'
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp
+    pids_limit: ${OPENWA_PIDS_LIMIT:-2048}
+    mem_limit: ${OPENWA_MEM_LIMIT:-2g}
+    # Dashboard + API on the host's loopback only. wacrm does not need this
+    # mapping (it uses the compose network).
+    ports:
+      - '127.0.0.1:${OPENWA_HOST_PORT:-2785}:2785'
+    environment:
+      - NODE_ENV=production
+      - TZ=UTC
+      - HOME=/tmp
+      - XDG_CONFIG_HOME=/tmp/.config
+      - XDG_CACHE_HOME=/tmp/.cache
+      - PORT=2785
+      - LOG_LEVEL=${OPENWA_LOG_LEVEL:-info}
+      # whatsapp-web.js: the lower ban-risk engine (OpenWA README).
+      - ENGINE_TYPE=whatsapp-web.js
+      # message.received carries senderPhone for @lid senders, which wacrm
+      # needs to file the contact under a phone number.
+      - RESOLVE_LID_TO_PHONE=true
+      # Per-session daily send cap that grows with the session's age.
+      - SEND_PACING_ENABLED=true
+      # Re-start the linked session after a container restart.
+      - AUTO_START_SESSIONS=true
+      # Webhook SSRF guard stays on; only the wacrm service is allowed.
+      - SSRF_ALLOWED_HOSTS=wacrm
+    # Holds the SQLite DB, the admin key (.api-key) and the WhatsApp session
+    # auth. Back it up; losing it means scanning the QR again.
+    volumes:
+      - openwa-data:/app/data
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:2785/api/health/ready']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  # Named by the project: wacrm-openwa_openwa-data.
+  openwa-data:

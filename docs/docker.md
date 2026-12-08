@@ -74,3 +74,6 @@ docker run -d --env-file .env.local -e PORT=3000 -p 3000:3000 wacrm
   deployment, sending the shared secret in the `x-cron-secret` header
   (`AUTOMATION_CRON_SECRET`, see `.env.local.example`). Both return
   503 until that variable is set.
+- To run wacrm together with an OpenWA gateway (QR-linked WhatsApp,
+  unofficial), use `docker-compose.openwa.yml`; see
+  [openwa.md](./openwa.md).
