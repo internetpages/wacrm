@@ -323,6 +323,46 @@ describe('POST /api/openwa/webhook: message.received', () => {
     )
   })
 
+  it('redelivered numbered reply does not consume the next menu', async () => {
+    seedThread()
+    const menuA = [
+      { id: 'opt_sales', title: 'Sales' },
+      { id: 'opt_support', title: 'Support' },
+    ]
+    h.tables.openwa_menu_prompts.push({
+      conversation_id: 'conv-1',
+      account_id: 'acc-1',
+      options: menuA,
+      sent_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    })
+    const reply = envelope('message.received', inbound({ body: '2' }))
+    await deliver(reply)
+    expect(h.tables.openwa_menu_prompts).toHaveLength(0)
+
+    // The flow advances and sends menu B, as the menu-prompt upsert in src/lib/openwa/send.ts would.
+    h.tables.openwa_menu_prompts.push({
+      conversation_id: 'conv-1',
+      account_id: 'acc-1',
+      options: [
+        { id: 'opt_billing', title: 'Billing' },
+        { id: 'opt_tech', title: 'Technical' },
+      ],
+      sent_at: new Date().toISOString(),
+    })
+
+    // OpenWA redelivers the same "2".
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    await deliver(reply)
+    info.mockRestore()
+
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.openwa_menu_prompts).toHaveLength(1)
+    expect(h.tables.openwa_menu_prompts[0].options).toEqual([
+      { id: 'opt_billing', title: 'Billing' },
+      { id: 'opt_tech', title: 'Technical' },
+    ])
+  })
+
   it('plain digit without an open menu stays text', async () => {
     seedThread()
     await deliver(envelope('message.received', inbound({ body: '2' })))

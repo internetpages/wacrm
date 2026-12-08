@@ -140,7 +140,12 @@ async function buildContent(
   }
 
   if (n.msg.messageType === 'text' && body) {
-    const option = await takeOpenMenuOption(ids.conversationId, body)
+    // processInbound resolves content before its dedupe insert, so a
+    // redelivery runs this again. A message already stored has had its
+    // menu answer; matching again could consume a newer menu sent since.
+    const option = (await isStoredMessage(ids.conversationId, n.msg.externalId))
+      ? null
+      : await takeOpenMenuOption(ids.conversationId, body)
     if (option) {
       // processInbound reads messageType only after resolving the content,
       // so the reply is stored and dispatched as an interactive tap, the
@@ -222,6 +227,23 @@ function mediaKey(messageId: string): string {
   // 13 hex digits = 52 bits, within Number's exact-integer range.
   const n = Number.parseInt(createHash('sha256').update(messageId).digest('hex').slice(0, 13), 16)
   return String(n).padStart(16, '0')
+}
+
+/** Whether this conversation already holds a message with this external id (a redelivery). */
+async function isStoredMessage(conversationId: string, externalId: string): Promise<boolean> {
+  const { data, error } = await supabaseAdmin()
+    .from('messages')
+    .select('id')
+    .eq('conversation_id', conversationId)
+    .eq('message_id', externalId)
+    .limit(1)
+    .maybeSingle()
+  if (error) {
+    // Unknown: treat as stored, so a lookup failure cannot consume a newer menu.
+    console.error('[openwa] redelivery check failed:', error.message)
+    return true
+  }
+  return data !== null
 }
 
 /**
