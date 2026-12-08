@@ -78,45 +78,12 @@ export async function processInbound(
       ? { ...msg.identity, name: msg.profileName }
       : msg.identity
 
-  if (!identity.phone && !identity.waUserId && !identity.lid) {
-    // No key present. Creating a row anyway would mean an unreachable
-    // contact that can never be matched again, so drop the delivery
-    // loudly instead of silently accumulating them.
-    console.error(
-      '[webhook] inbound message carries neither a phone number nor a BSUID; skipping:',
-      msg.externalId
-    )
-    return null
-  }
-
-  // Find or create contact
-  const contactOutcome = await findOrCreateContact(
+  const thread = await resolveThread(identity, msg.externalId, {
     accountId,
     configOwnerUserId,
-    identity
-  )
-  if (!contactOutcome) return null
-  const contactRecord = contactOutcome.contact
-
-  // Find or create conversation
-  const convResult = await findOrCreateConversation(
-    accountId,
-    configOwnerUserId,
-    contactRecord.id
-  )
-  if (!convResult) return null
-  const conversation = convResult.conversation
-
-  // Emit conversation.created as soon as the thread is opened — BEFORE
-  // the reaction short-circuit below — so a conversation first opened by
-  // a reaction still fires the event, and a subscriber always sees the
-  // thread open before its first message.received.
-  if (convResult.created) {
-    await dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
-      conversation_id: conversation.id,
-      contact_id: contactRecord.id,
-    })
-  }
+  })
+  if (!thread) return null
+  const { contact: contactRecord, conversation } = thread
 
   // Reactions short-circuit here — they aren't messages. We never insert
   // into `messages`, never bump unread_count, never update last_message_text.
@@ -389,7 +356,7 @@ export async function processInbound(
   // manually-imported contacts sending for the first time. We dispatch both
   // so users can pick whichever semantic they want; an automation that
   // listens to only one trigger runs only when that trigger matches.
-  if (contactOutcome.wasCreated) automationTriggers.unshift('new_contact_created')
+  if (thread.contactWasCreated) automationTriggers.unshift('new_contact_created')
   if (isFirstInboundMessage) automationTriggers.unshift('first_inbound_message')
   // Awaited — not fire-and-forget. We're inside the route's `after()`
   // block, which only keeps the function alive for promises it can see, so
@@ -450,6 +417,73 @@ export async function processInbound(
     conversationId: conversation.id,
     contactId: contactRecord.id,
     messageRowId: insertedRows[0].id ?? null,
+  }
+}
+
+export interface ResolvedThread {
+  contact: ContactRow
+  /** True when this call created the contact row. */
+  contactWasCreated: boolean
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  conversation: any
+}
+
+/**
+ * Find or create the contact and conversation a message belongs to, by the
+ * same identity rules as an inbound message (BSUID, then phone, then LID),
+ * and emit `conversation.created` when the thread is new. Used by
+ * `processInbound` and by the OpenWA echo of a reply typed on the phone,
+ * whose identity is the recipient. Null when the message must be dropped.
+ */
+export async function resolveThread(
+  identity: InboundIdentity,
+  externalId: string,
+  { accountId, configOwnerUserId }: InboundContext
+): Promise<ResolvedThread | null> {
+  if (!identity.phone && !identity.waUserId && !identity.lid) {
+    // No key present. Creating a row anyway would mean an unreachable
+    // contact that can never be matched again, so drop the delivery
+    // loudly instead of silently accumulating them.
+    console.error(
+      '[webhook] inbound message carries neither a phone number nor a BSUID; skipping:',
+      externalId
+    )
+    return null
+  }
+
+  // Find or create contact
+  const contactOutcome = await findOrCreateContact(
+    accountId,
+    configOwnerUserId,
+    identity
+  )
+  if (!contactOutcome) return null
+  const contactRecord = contactOutcome.contact
+
+  // Find or create conversation
+  const convResult = await findOrCreateConversation(
+    accountId,
+    configOwnerUserId,
+    contactRecord.id
+  )
+  if (!convResult) return null
+  const conversation = convResult.conversation
+
+  // Emit conversation.created as soon as the thread is opened — BEFORE
+  // processInbound's reaction short-circuit — so a conversation first
+  // opened by a reaction still fires the event, and a subscriber always
+  // sees the thread open before its first message.received.
+  if (convResult.created) {
+    await dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
+      conversation_id: conversation.id,
+      contact_id: contactRecord.id,
+    })
+  }
+
+  return {
+    contact: contactRecord,
+    contactWasCreated: contactOutcome.wasCreated,
+    conversation,
   }
 }
 

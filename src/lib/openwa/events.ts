@@ -9,7 +9,7 @@
 
 import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
-import { applyReaction, processInbound } from '@/lib/inbound/process-inbound'
+import { applyReaction, processInbound, resolveThread } from '@/lib/inbound/process-inbound'
 import type { InboundIds, InboundMessage, ParsedContent } from '@/lib/inbound/types'
 import { MEDIA_MAX_BYTES } from '@/lib/storage/upload-media'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
@@ -19,7 +19,12 @@ import { mirrorInboundMedia, type MirrorStorage } from '@/lib/whatsapp/mirror-in
 import { phoneFromChatId } from './chat-id'
 import { createOpenwaClient } from './client'
 import { matchNumberedReply, type NumberedOption } from './menu'
-import { normalizeOpenwaMessage, type NormalizedOpenwaMessage, type OpenwaMessagePayload } from './normalize'
+import {
+  nonIndividualChatReason,
+  normalizeOpenwaMessage,
+  type NormalizedOpenwaMessage,
+  type OpenwaMessagePayload,
+} from './normalize'
 
 /** The `whatsapp_config` columns the handlers need. */
 export interface OpenwaConfig {
@@ -279,6 +284,114 @@ async function takeOpenMenuOption(conversationId: string, body: string): Promise
   if (deleteError) console.error('[openwa] menu prompt delete failed:', deleteError.message)
 
   return options.find((o) => o.id === id) ?? null
+}
+
+// ------------------------------------------------------------ message.sent
+
+/** How long an echo waits for wacrm's own send to store its row. */
+export const ECHO_GRACE_MS = 10_000
+
+export type OpenwaEchoResult = 'skipped_own_send' | 'recorded_phone_reply' | 'ignored'
+
+/**
+ * `message.sent` fires for every message this session sends: wacrm's own
+ * sends and replies typed on the linked phone alike. wacrm's send stores
+ * its row (message_id = OpenWA's id) once the gateway answers, which can
+ * be after the echo arrives, so the echo first waits `graceMs`. An id this
+ * account then holds is our own send. Anything else was typed on the
+ * phone: it is recorded as an agent message and, as when an agent replies
+ * from the inbox, automation yields: the AI auto-reply is turned off for
+ * the conversation (the existing AI toggle turns it back on) and the
+ * contact's active flow runs are paused.
+ */
+export async function handleOpenwaEcho(
+  cfg: OpenwaConfig,
+  data: OpenwaMessagePayload,
+  opts: { graceMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<OpenwaEchoResult> {
+  if (nonIndividualChatReason(data)) return 'ignored'
+  if (!data.id || !data.to) return 'ignored'
+
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  await sleep(opts.graceMs ?? ECHO_GRACE_MS)
+
+  const db = supabaseAdmin()
+  const { data: existing, error: lookupError } = await db
+    .from('messages')
+    .select('id, conversations!inner(account_id)')
+    .eq('message_id', data.id)
+    .eq('conversations.account_id', cfg.account_id)
+    .limit(1)
+    .maybeSingle()
+  if (lookupError) {
+    // Unknown: recording it could duplicate our own send and pause automation for nothing.
+    console.error('[openwa] echo lookup failed:', lookupError.message)
+    return 'ignored'
+  }
+  if (existing) return 'skipped_own_send'
+
+  // The customer is the recipient, resolved by the inbound identity rules.
+  const thread = await resolveThread(
+    {
+      phone: phoneFromChatId(data.to) ?? '',
+      lid: data.to.endsWith('@lid') ? data.to : null,
+      waUserId: null,
+      waParentUserId: null,
+      waUsername: null,
+      name: '',
+    },
+    data.id,
+    { accountId: cfg.account_id, configOwnerUserId: cfg.user_id },
+  )
+  if (!thread) return 'ignored'
+
+  const body = data.body?.trim() ? data.body : ''
+  // Attachments are not mirrored; the caption (or the type) stands in.
+  const contentText = body || `[${data.type}]`
+  const sentAt = Number.isFinite(data.timestamp)
+    ? new Date(Math.trunc(data.timestamp as number) * 1000).toISOString()
+    : new Date().toISOString()
+
+  const { data: inserted, error: insertError } = await db
+    .from('messages')
+    .upsert(
+      {
+        conversation_id: thread.conversation.id,
+        sender_type: 'agent',
+        sender_id: null,
+        content_type: 'text',
+        content_text: contentText,
+        message_id: data.id,
+        status: 'sent',
+        created_at: sentAt,
+      },
+      { onConflict: 'conversation_id,message_id', ignoreDuplicates: true },
+    )
+    .select('id')
+  if (insertError) {
+    console.error('[openwa] phone reply insert failed:', insertError.message)
+    return 'ignored'
+  }
+  // Empty: a concurrent delivery of the same echo stored it first.
+  if (!inserted || inserted.length === 0) return 'skipped_own_send'
+
+  const now = new Date().toISOString()
+  const { error: convError } = await db
+    .from('conversations')
+    .update({ ai_autoreply_disabled: true, last_message_text: contentText, last_message_at: sentAt, updated_at: now })
+    .eq('id', thread.conversation.id)
+  if (convError) console.error('[openwa] phone reply AI pause failed:', convError.message)
+
+  // Same pause as an inbox send (sendMessageToConversation).
+  const { error: pauseError } = await db
+    .from('flow_runs')
+    .update({ status: 'paused_by_agent', ended_at: now, end_reason: 'agent_replied' })
+    .eq('account_id', cfg.account_id)
+    .eq('contact_id', thread.contact.id)
+    .eq('status', 'active')
+  if (pauseError) console.error('[openwa] phone reply flow pause failed:', pauseError.message)
+
+  return 'recorded_phone_reply'
 }
 
 // ------------------------------------------------------------ message.ack

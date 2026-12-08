@@ -1,0 +1,158 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createFakeSupabase, type FakeTables } from '@/app/api/openwa/webhook/fake-supabase.test-helper'
+
+// handleOpenwaEcho over the in-memory Supabase fake shared with the webhook
+// route test: real lookups, the real insert-or-ignore on
+// (conversation_id, message_id), the real conversation / flow_runs updates.
+// Only phone dedupe and the outgoing-webhook fan-out are stubbed.
+
+const h = vi.hoisted(() => ({
+  db: null as unknown as ReturnType<typeof import('@/app/api/openwa/webhook/fake-supabase.test-helper').createFakeSupabase>,
+  tables: {} as Record<string, Record<string, unknown>[]>,
+  dispatchWebhookEvent: vi.fn(),
+}))
+
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: () => ({
+    from: (table: string) => h.db.from(table),
+    rpc: (...args: unknown[]) => (h.db.rpc as (...a: unknown[]) => unknown)(...args),
+    get storage() {
+      return h.db.storage
+    },
+  }),
+}))
+vi.mock('@/lib/contacts/dedupe', () => ({
+  findExistingContact: async (_db: unknown, accountId: string, phone: string) =>
+    (h.tables.contacts ?? []).find((c) => c.account_id === accountId && c.phone === phone) ?? null,
+  isUniqueViolation: () => false,
+}))
+vi.mock('@/lib/webhooks/deliver', () => ({ dispatchWebhookEvent: h.dispatchWebhookEvent }))
+
+import { handleOpenwaEcho, type OpenwaConfig } from './events'
+import type { OpenwaMessagePayload } from './normalize'
+
+const CFG: OpenwaConfig = {
+  id: 'cfg-1',
+  account_id: 'acc-1',
+  user_id: 'user-1',
+  openwa_session_id: 'sess-1',
+  openwa_phone: '15559990000',
+}
+const CUSTOMER_CHAT = '15551230000@c.us'
+const ECHO_ID = 'true_15551230000@c.us_3EB0PHONE789'
+
+// message.sent data. Source: OpenWA (github.com/rmyndharis/OpenWA)
+// docs/06-api-specification.md §6.6 Webhook Events, event catalog row
+// `message.sent`: "Same message object shape as `message.received`", i.e.
+// id, from, to, body, type, timestamp (epoch seconds), isGroup, kind,
+// fromMe, chatId. For an own message `from` is the linked number and `to`
+// the chat it went to: per §6.4.2 Messages (POST .../send-text, "Numbers
+// WhatsApp holds under other digits") `message.sent` names the chat as the
+// phone id (`<phone>@c.us`) or the contact's lid.
+function echo(over: Partial<OpenwaMessagePayload> = {}): OpenwaMessagePayload {
+  return {
+    id: ECHO_ID,
+    from: '15559990000@c.us',
+    to: CUSTOMER_CHAT,
+    chatId: CUSTOMER_CHAT,
+    body: 'typed on the phone',
+    type: 'text',
+    timestamp: 1700000200,
+    fromMe: true,
+    isGroup: false,
+    kind: 'individual',
+    ...over,
+  }
+}
+
+const noWait = { sleep: async () => {} }
+
+beforeEach(() => {
+  const tables: FakeTables = {
+    contacts: [{ id: 'contact-1', account_id: 'acc-1', phone: '15551230000', name: 'Ada', wa_lid: null }],
+    conversations: [
+      { id: 'conv-1', account_id: 'acc-1', contact_id: 'contact-1', status: 'open', ai_autoreply_disabled: false },
+    ],
+    messages: [],
+    flow_runs: [
+      { id: 'run-1', account_id: 'acc-1', contact_id: 'contact-1', status: 'active' },
+      { id: 'run-2', account_id: 'acc-1', contact_id: 'contact-1', status: 'completed' },
+      { id: 'run-3', account_id: 'acc-2', contact_id: 'contact-1', status: 'active' },
+    ],
+  }
+  h.tables = tables
+  h.db = createFakeSupabase(tables)
+  h.dispatchWebhookEvent.mockReset().mockResolvedValue(undefined)
+})
+
+describe('handleOpenwaEcho', () => {
+  it("echo of wacrm's own send is skipped", async () => {
+    h.tables.messages.push({ id: 'm-1', conversation_id: 'conv-1', sender_type: 'agent', message_id: ECHO_ID })
+    const sleep = vi.fn(async () => {})
+
+    const result = await handleOpenwaEcho(CFG, echo(), { sleep })
+
+    expect(result).toBe('skipped_own_send')
+    expect(sleep).toHaveBeenCalledWith(10_000)
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+    expect(h.tables.flow_runs[0].status).toBe('active')
+  })
+
+  it('echo for an id stored during the grace window is skipped', async () => {
+    // The send finishes (and stores its row) after the echo arrived.
+    const sleep = vi.fn(async () => {
+      h.tables.messages.push({ id: 'm-1', conversation_id: 'conv-1', sender_type: 'agent', message_id: ECHO_ID })
+    })
+
+    const result = await handleOpenwaEcho(CFG, echo(), { graceMs: 250, sleep })
+
+    expect(result).toBe('skipped_own_send')
+    expect(sleep).toHaveBeenCalledWith(250)
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+    expect(h.tables.flow_runs[0].status).toBe('active')
+  })
+
+  it('phone-typed reply is recorded and pauses AI and flows', async () => {
+    // Same external id in another account's thread: not this account's send.
+    h.tables.conversations.push({ id: 'conv-x', account_id: 'acc-2', contact_id: 'contact-x' })
+    h.tables.messages.push({ id: 'm-x', conversation_id: 'conv-x', sender_type: 'agent', message_id: ECHO_ID })
+
+    const result = await handleOpenwaEcho(CFG, echo(), noWait)
+
+    expect(result).toBe('recorded_phone_reply')
+    const stored = h.tables.messages.filter((m) => m.conversation_id === 'conv-1')
+    expect(stored).toHaveLength(1)
+    expect(stored[0]).toMatchObject({
+      sender_type: 'agent',
+      sender_id: null,
+      message_id: ECHO_ID,
+      content_type: 'text',
+      content_text: 'typed on the phone',
+      status: 'sent',
+      created_at: new Date(1700000200 * 1000).toISOString(),
+    })
+    expect(h.tables.conversations[0]).toMatchObject({
+      ai_autoreply_disabled: true,
+      last_message_text: 'typed on the phone',
+    })
+    expect(h.tables.flow_runs.map((r) => r.status)).toEqual(['paused_by_agent', 'completed', 'active'])
+    expect(h.tables.flow_runs[0]).toMatchObject({ end_reason: 'agent_replied' })
+
+    // A redelivered echo finds the row it stored and records nothing twice.
+    expect(await handleOpenwaEcho(CFG, echo(), noWait)).toBe('skipped_own_send')
+    expect(h.tables.messages.filter((m) => m.conversation_id === 'conv-1')).toHaveLength(1)
+  })
+
+  it('group echo is ignored', async () => {
+    const sleep = vi.fn(async () => {})
+    const group = echo({ to: '120363000000000000@g.us', chatId: '120363000000000000@g.us', isGroup: true, kind: 'group' })
+
+    expect(await handleOpenwaEcho(CFG, group, { sleep })).toBe('ignored')
+    expect(await handleOpenwaEcho(CFG, echo({ kind: 'status', to: 'status@broadcast' }), { sleep })).toBe('ignored')
+    expect(sleep).not.toHaveBeenCalled()
+    expect(h.tables.messages).toHaveLength(0)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+  })
+})

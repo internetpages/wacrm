@@ -5,6 +5,7 @@ import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { verifyOpenwaSignature } from '@/lib/openwa/signature'
 import {
   handleOpenwaAck,
+  handleOpenwaEcho,
   handleOpenwaMessage,
   handleOpenwaReaction,
   handleOpenwaRevoked,
@@ -15,7 +16,9 @@ import type { OpenwaMessagePayload } from '@/lib/openwa/normalize'
 
 // The `after()` callback runs within this route's max duration. An
 // inbound message can fetch omitted media from the gateway and mirror it
-// to storage, so give it the same headroom as the Meta webhook.
+// to storage, so give it the same headroom as the Meta webhook. A
+// `message.sent` echo waits ECHO_GRACE_MS (10 s) before a few queries,
+// well inside it.
 export const maxDuration = 60
 
 /**
@@ -121,8 +124,8 @@ async function dispatchOpenwaEvent(config: OpenwaConfig, envelope: OpenwaEnvelop
     case 'message.received':
       return handleOpenwaMessage(config, data as unknown as OpenwaMessagePayload)
     case 'message.sent':
-      // Echo of a message this session sent (ours, or typed on the phone).
-      // Recording phone-typed replies is Task 8; until then it is acked only.
+      // Echo of a message this session sent: ours, or typed on the phone.
+      await handleOpenwaEcho(config, data as unknown as OpenwaMessagePayload)
       return
     case 'message.ack':
       return handleOpenwaAck(config, data)

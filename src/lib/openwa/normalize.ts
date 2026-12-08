@@ -77,11 +77,21 @@ export type NormalizedOpenwaMessage =
  */
 const TYPE_ALIASES: Record<string, string> = { voice: 'audio' }
 
+/**
+ * Why a message's chat is out of scope, or null for a 1:1 chat. Phase 1 is
+ * 1:1 chats only: groups, statuses, channels and broadcast lists are
+ * dropped, for received messages and for `message.sent` echoes alike.
+ */
+export function nonIndividualChatReason(data: Pick<OpenwaMessagePayload, 'isGroup' | 'kind'>): string | null {
+  if (data.isGroup) return 'group message'
+  if (data.kind !== 'individual') return `non-individual chat (${data.kind ?? 'unknown'})`
+  return null
+}
+
 export function normalizeOpenwaMessage(data: OpenwaMessagePayload): NormalizedOpenwaMessage {
-  // Phase 1 is 1:1 chats only: groups, statuses, channels and broadcast
-  // lists are dropped, as are our own messages (message.sent's echo; Task 8).
-  if (data.isGroup) return { kind: 'skip', reason: 'group message' }
-  if (data.kind !== 'individual') return { kind: 'skip', reason: `non-individual chat (${data.kind ?? 'unknown'})` }
+  // Our own messages arrive as message.sent echoes (handleOpenwaEcho).
+  const chatSkip = nonIndividualChatReason(data)
+  if (chatSkip) return { kind: 'skip', reason: chatSkip }
   if (data.fromMe) return { kind: 'skip', reason: 'own message' }
   if (!data.id || !data.from) return { kind: 'skip', reason: 'missing message id or sender' }
 

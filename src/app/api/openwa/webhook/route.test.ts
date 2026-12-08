@@ -495,11 +495,33 @@ describe('POST /api/openwa/webhook: message events', () => {
     info.mockRestore()
   })
 
-  it('message.sent is acknowledged without touching the inbox (Task 8 seam)', async () => {
-    const res = await deliver(envelope('message.sent', inbound({ id: OUT_ID, fromMe: true, body: 'from phone' })))
-    expect(res.status).toBe(200)
-    expect(h.tables.messages).toHaveLength(0)
-    expect(h.tables.contacts).toHaveLength(0)
+  it('message.sent typed on the phone is recorded after the grace wait', async () => {
+    seedThread()
+    // message.sent data: docs §6.6 message.sent row, "Same message object
+    // shape as message.received"; own message, so `from` is the linked
+    // number and `to` the customer's chat.
+    const sent = inbound({ id: OUT_ID, from: '15559990000@c.us', to: CUSTOMER_CHAT, fromMe: true, body: 'from phone' })
+    vi.useFakeTimers()
+    try {
+      const res = await POST(request(envelope('message.sent', sent)))
+      expect(res.status).toBe(200)
+      const done = Promise.all(h.afterCallbacks.splice(0).map((cb) => cb()))
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(h.tables.messages).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1)
+      await done
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.messages[0]).toMatchObject({
+      conversation_id: 'conv-1',
+      sender_type: 'agent',
+      sender_id: null,
+      message_id: OUT_ID,
+      content_text: 'from phone',
+    })
+    expect(h.tables.conversations[0]).toMatchObject({ ai_autoreply_disabled: true })
   })
 })
 
