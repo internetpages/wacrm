@@ -16,6 +16,7 @@ import type {
   MessageTemplate,
   Profile,
   InteractiveMessagePayload,
+  WhatsAppChannel,
 } from "@/types";
 import {
   MessageSquare,
@@ -127,6 +128,11 @@ interface MessageThreadProps {
    */
   contactPanelOpen?: boolean;
   onToggleContactPanel?: () => void;
+  /**
+   * The account's WhatsApp channel. OpenWA numbers have no 24h service
+   * window (spec 5.6): no session timer, and the composer never locks.
+   */
+  channel?: WhatsAppChannel;
 }
 
 function formatDateSeparator(dateStr: string, t: ReturnType<typeof useTranslations>, locale: string): string {
@@ -186,6 +192,7 @@ export function MessageThread({
   onRefresh,
   contactPanelOpen,
   onToggleContactPanel,
+  channel = "meta",
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
   const locale = useLocale();
@@ -292,7 +299,9 @@ export function MessageThread({
   }, [profilesVersion]);
 
   // 24-hour session timer
+  const hasServiceWindow = channel !== "openwa";
   const sessionInfo = useMemo(() => {
+    if (!hasServiceWindow) return { expired: false, remaining: "" };
     if (!messages.length) return { expired: false, remaining: "" };
 
     // Find last customer message
@@ -316,7 +325,7 @@ export function MessageThread({
         : tTimer("xmRemaining", { minutes: Math.floor(hoursLeft * 60) });
 
     return { expired, remaining };
-  }, [messages, tTimer]);
+  }, [messages, tTimer, hasServiceWindow]);
 
   // Store latest callback in a ref so fetchMessages doesn't need to
   // depend on `onMessagesLoaded` — otherwise parent re-renders cause
@@ -1038,16 +1047,18 @@ export function MessageThread({
           </div>
           {/* Session timer badge — hidden on the narrowest phones so
               the name + back arrow keep their room. */}
-          <Badge
-            variant="outline"
-            className={cn(
-              "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
-              sessionInfo.expired ? "text-red-400" : "text-primary"
-            )}
-          >
-            <Clock className="h-3 w-3" />
-            {sessionInfo.remaining}
-          </Badge>
+          {hasServiceWindow && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
+                sessionInfo.expired ? "text-red-400" : "text-primary"
+              )}
+            >
+              <Clock className="h-3 w-3" />
+              {sessionInfo.remaining}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

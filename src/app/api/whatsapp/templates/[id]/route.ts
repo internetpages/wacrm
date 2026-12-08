@@ -17,6 +17,8 @@ import {
 import { buildMetaTemplatePayload } from '@/lib/whatsapp/template-components'
 import { ensureMediaHeaderHandle } from '@/lib/whatsapp/template-header-handle'
 import { canEditTemplateCategory } from '@/lib/whatsapp/template-category-edit'
+import { toOpenwaTemplatePayload } from '@/lib/whatsapp/template-openwa'
+import { getAccountChannel } from '@/lib/openwa/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 
@@ -96,6 +98,45 @@ export async function PATCH(
       .maybeSingle()
     if (lookupErr || !existing) {
       return NextResponse.json({ error: t('templates.notFound') }, { status: 404 })
+    }
+
+    // OpenWA accounts (spec 5.6): a template is a local text snippet.
+    // Edit it in place, keep it APPROVED, never call Meta.
+    if ((await getAccountChannel(supabase, accountId)) === 'openwa') {
+      const local = toOpenwaTemplatePayload(payload)
+      try {
+        validateTemplatePayload(local)
+      } catch (e) {
+        return NextResponse.json(
+          { error: e instanceof Error ? e.message : t('templates.validationFailed') },
+          { status: 400 },
+        )
+      }
+      const { data: row, error: updErr } = await supabase
+        .from('message_templates')
+        .update({
+          category: local.category,
+          header_type: null,
+          header_content: null,
+          header_media_url: null,
+          header_handle: null,
+          body_text: local.body_text,
+          footer_text: local.footer_text ?? null,
+          buttons: null,
+          sample_values: local.sample_values ?? null,
+          status: 'APPROVED',
+          submission_error: null,
+          rejection_reason: null,
+        })
+        .eq('id', id)
+        .eq('account_id', accountId)
+        .select()
+        .single()
+      if (updErr) {
+        console.error('Error editing OpenWA template:', updErr.message)
+        return NextResponse.json({ error: t('templates.editFailed') }, { status: 500 })
+      }
+      return NextResponse.json({ success: true, template: row, dry_run: false })
     }
 
     if (!existing.meta_template_id) {
@@ -273,7 +314,11 @@ export async function DELETE(
       return NextResponse.json({ error: t('templates.notFound') }, { status: 404 })
     }
 
-    if (existing.meta_template_id && !isDryRun()) {
+    // An OpenWA account has no Meta side to delete from (a row left over
+    // from a former Meta connection included): drop the local row only.
+    const openwa = (await getAccountChannel(supabase, accountId)) === 'openwa'
+
+    if (existing.meta_template_id && !isDryRun() && !openwa) {
       const { data: config, error: configError } = await supabase
         .from('whatsapp_config')
         .select('*')

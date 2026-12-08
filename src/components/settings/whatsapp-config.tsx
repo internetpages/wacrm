@@ -30,7 +30,8 @@ import {
   AccordionTrigger,
   AccordionContent,
 } from '@/components/ui/accordion';
-import type { WhatsAppConfig as WhatsAppConfigType } from '@/types';
+import type { WhatsAppChannel, WhatsAppConfig as WhatsAppConfigType } from '@/types';
+import { OpenwaConnect, WhatsAppChannelPicker } from './openwa-connect';
 
 const MASKED_TOKEN = '••••••••••••••••';
 
@@ -82,6 +83,9 @@ export function WhatsAppConfig() {
   const [resetting, setResetting] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [config, setConfig] = useState<WhatsAppConfigType | null>(null);
+  // Which transport the form shows: Meta Cloud API credentials, or the
+  // OpenWA QR connect panel. Follows the saved row's channel on load.
+  const [channelChoice, setChannelChoice] = useState<WhatsAppChannel>('meta');
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('unknown');
   const [resetReason, setResetReason] = useState<ResetReason>(null);
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -187,9 +191,12 @@ export function WhatsAppConfig() {
       }
       // Clear any stale probe result when reloading the row.
       setRegistrationProbe(null);
+      setChannelChoice(data?.channel === 'openwa' ? 'openwa' : 'meta');
 
-      // Then verify health via the API (decrypts token + pings Meta)
-      if (data) {
+      // Then verify health via the API (decrypts token + pings Meta).
+      // An OpenWA row has no Meta credentials to check; its health is the
+      // session status the OpenWA panel shows.
+      if (data && data.channel !== 'openwa') {
         try {
           const res = await fetch('/api/whatsapp/config', { method: 'GET' });
           const payload = await res.json();
@@ -504,6 +511,29 @@ export function WhatsAppConfig() {
     );
   }
 
+  // An OpenWA row stays on OpenWA (switching back would need an empty
+  // inbox and a reset), so the picker is offered only to Meta / no-row
+  // accounts.
+  const isOpenwaRow = config?.channel === 'openwa';
+  const reloadConfig = () => {
+    if (accountId) void fetchConfig(accountId);
+  };
+  const channelPicker = !isOpenwaRow && (
+    <WhatsAppChannelPicker value={channelChoice} onChange={setChannelChoice} />
+  );
+
+  if (isOpenwaRow || channelChoice === 'openwa') {
+    return (
+      <section className="animate-in fade-in-50 duration-200">
+        <SettingsPanelHead title={t('title')} description={t('description')} />
+        {channelPicker}
+        <div className="max-w-2xl">
+          <OpenwaConnect config={config} canEdit={canEditSettings} onChanged={reloadConfig} />
+        </div>
+      </section>
+    );
+  }
+
   const showResetBanner = resetReason === 'token_corrupted';
 
   // Step + code + trace id in small muted text, so a user can quote
@@ -545,6 +575,7 @@ export function WhatsAppConfig() {
         title={t("title")}
         description={t("description")}
       />
+      {channelPicker}
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       {/* Main config form */}
       <div className="space-y-6">

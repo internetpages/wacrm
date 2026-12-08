@@ -8,7 +8,13 @@ import {
   CONVERSATION_SELECT,
   normalizeConversation,
 } from "@/lib/inbox/conversations";
-import type { Conversation, Message, Contact, ConversationStatus } from "@/types";
+import type {
+  Conversation,
+  Message,
+  Contact,
+  ConversationStatus,
+  WhatsAppChannel,
+} from "@/types";
 import { useRealtime } from "@/hooks/use-realtime";
 import { ConversationList } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
@@ -63,6 +69,7 @@ function InboxPageInner() {
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
     null
   );
+  const [channel, setChannel] = useState<WhatsAppChannel>("meta");
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -231,11 +238,17 @@ function InboxPageInner() {
 
       const { data } = await supabase
         .from("whatsapp_config")
-        .select("status")
+        .select("status, channel, openwa_status")
         .eq("account_id", accountId)
         .maybeSingle();
 
-      setWhatsappConnected(data?.status === "connected");
+      // An OpenWA number is connected while its session is `ready`; the
+      // Meta `status` column does not track it (spec 5.4).
+      const isOpenwa = data?.channel === "openwa";
+      setChannel(isOpenwa ? "openwa" : "meta");
+      setWhatsappConnected(
+        isOpenwa ? data?.openwa_status === "ready" : data?.status === "connected",
+      );
     };
 
     checkConnection();
@@ -595,7 +608,9 @@ function InboxPageInner() {
         <div className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2">
           <WifiOff className="h-4 w-4 text-amber-400" />
           <p className="text-xs text-amber-400">
-            {t("whatsappNotConnected")}
+            {channel === "openwa"
+              ? t("openwaNotConnected")
+              : t("whatsappNotConnected")}
           </p>
         </div>
       )}
@@ -617,6 +632,7 @@ function InboxPageInner() {
             onConversationsLoaded={handleConversationsLoaded}
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get("filter"))}
+            channel={channel}
           />
         </div>
 
@@ -651,6 +667,7 @@ function InboxPageInner() {
             onRefresh={handleManualRefresh}
             contactPanelOpen={contactPanelOpen}
             onToggleContactPanel={handleToggleContactPanel}
+            channel={channel}
           />
         </div>
 

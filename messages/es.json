@@ -330,7 +330,8 @@
   },
   "Inbox": {
     "page": {
-      "whatsappNotConnected": "WhatsApp® no está conectado. Ve a Configuración para conectar tu cuenta."
+      "whatsappNotConnected": "WhatsApp® no está conectado. Ve a Configuración para conectar tu cuenta.",
+      "openwaNotConnected": "WhatsApp number not connected — reconnect in Settings"
     },
     "conversationList": {
       "searchPlaceholder": "Buscar conversaciones...",
@@ -1614,6 +1615,7 @@
       "notSetup": "Aún sin configurar",
       "connected": "Conectado",
       "needsReconnecting": "Necesita reconectarse",
+      "viaQr": "QR (OpenWA)",
       "viewTeamMembers": "Ver miembros del equipo",
       "membersCount": "{count} {count, plural, =1 {miembro} other {miembros}}",
       "pendingInvites": "{count} {count, plural, =1 {invitación pendiente} other {invitaciones pendientes}}",
@@ -1821,6 +1823,10 @@
       "toastLoadFailed": "Error al cargar las plantillas",
       "toastSubmitFailed": "Error al enviar",
       "toastSubmitEditSuccess": "Edición enviada; Meta suele revisar en menos de 24 horas.",
+      "openwaNotice": "This number is connected by QR (OpenWA): templates are saved text with variables, sent as plain messages. No Meta approval, header media or buttons.",
+      "openwaSave": "Save template",
+      "toastOpenwaSaved": "Template saved",
+      "toastOpenwaUpdated": "Template updated",
       "toastSubmitNewSuccess": "Enviada a Meta; el tiempo de revisión habitual es de 24 horas. El estado se actualiza automáticamente.",
       "toastSaveEditDry": "Plantilla actualizada (simulación, sin llamada a Meta)",
       "toastSaveNewDry": "Plantilla guardada (simulación, sin llamada a Meta)",
@@ -1858,6 +1864,59 @@
       "ownerHint": "Control total de la cuenta y la facturación"
     },
     "whatsapp": {
+      "openwa": {
+        "channelLabel": "How do you want to connect WhatsApp?",
+        "channelOpenwa": "Connect with QR (OpenWA)",
+        "channelOpenwaDesc": "Link an existing WhatsApp number by scanning a QR code with your phone. Unofficial: the number can be banned.",
+        "channelMeta": "Meta Cloud API",
+        "channelMetaDesc": "The official WhatsApp Business Platform. Needs a Meta app, a WhatsApp Business Account and an access token.",
+        "riskTitle": "Before you connect a number",
+        "riskIntro": "QR connection drives WhatsApp Web through an unofficial gateway. WhatsApp may restrict or ban numbers it sees used this way.",
+        "riskDedicated": "Use a dedicated number for the business, never your personal one. A ban is usually permanent and takes the number's chats with it.",
+        "riskWarmup": "Warm up a new number: start with ordinary two-way conversations and raise your volume slowly over days, not hours.",
+        "riskNoColdBlasts": "No cold blasts: only message people who asked to hear from you. Bulk messages to bought or scraped lists get numbers banned fastest.",
+        "riskAccept": "I understand the ban risk and will connect a dedicated number.",
+        "connect": "Connect",
+        "connecting": "Connecting…",
+        "connectFailed": "Could not start the connection. Try again.",
+        "adminOnly": "Only account admins can connect or disconnect the number.",
+        "title": "QR connection (OpenWA)",
+        "description": "Your number is linked as a WhatsApp Web device through the OpenWA gateway.",
+        "status": {
+          "created": "Starting",
+          "initializing": "Starting",
+          "qr_ready": "Waiting for scan",
+          "authenticating": "Linking",
+          "ready": "Connected",
+          "action_required": "Action needed",
+          "disconnected": "Disconnected",
+          "failed": "Failed",
+          "restricted": "Restricted"
+        },
+        "connectedNumber": "Connected number",
+        "numberPending": "Waiting for the number…",
+        "notPairedYet": "Not linked yet",
+        "restrictedHelp": "WhatsApp has restricted this number. Stop sending for now; if the restriction stays, disconnect and use another number.",
+        "restartHelp": "The session stopped. Start it again to get a new QR code.",
+        "restart": "Start again",
+        "scanHelp": "On your phone, open WhatsApp → Settings → Linked devices → Link a device, then scan this code.",
+        "qrAlt": "WhatsApp QR code",
+        "waitingQr": "Waiting for the QR code…",
+        "usePairingCode": "Use pairing code instead",
+        "useQr": "Use QR code instead",
+        "pairingPhoneLabel": "Phone number with country code",
+        "pairingPhonePlaceholder": "15551234567",
+        "getCode": "Get code",
+        "pairingHelp": "On your phone, open WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead, and enter this code.",
+        "pairingFailed": "Could not get a pairing code.",
+        "disconnect": "Disconnect",
+        "disconnectConfirmTitle": "Disconnect this number?",
+        "disconnectConfirmDesc": "The number is logged out of this CRM and stops receiving messages here. You can connect again later with a new QR code.",
+        "cancel": "Cancel",
+        "disconnectFailed": "Could not disconnect the number. Try again.",
+        "disconnectedToast": "Number disconnected",
+        "connectedToast": "WhatsApp number connected"
+      },
       "title": "Conexión con WhatsApp",
       "description": "Conecta tu API de WhatsApp Business de Meta. Credenciales, webhook y pasos de configuración, todo está aquí.",
       "tokenCorrupted": "No se puede descifrar el token almacenado",
@@ -2981,7 +3040,20 @@
       "alreadyExists": "Ya existe una plantilla llamada {name} ({language}) en esta cuenta. Edita o vuelve a enviar esa plantilla en lugar de crear una nueva.",
       "submitFailed": "Error al enviar la plantilla.",
       "metaApiStatus": "Error de la API de Meta: {status}",
-      "syncFailed": "Error al sincronizar las plantillas"
+      "syncFailed": "Error al sincronizar las plantillas",
+      "metaOnlyOpenwa": "Not available on QR-connected (OpenWA) numbers: templates there are saved locally and need no Meta approval."
+    },
+    "openwa": {
+      "acceptRiskRequired": "Tick the box confirming you have read the ban-risk notice before connecting a number by QR.",
+      "siteUrlMissing": "NEXT_PUBLIC_SITE_URL is not set to a valid http(s) URL, so OpenWA has no address to deliver messages to. Set it to this app's public URL and restart.",
+      "gatewayNotConfigured": "The OpenWA gateway is not configured on this server (OPENWA_BASE_URL and OPENWA_API_KEY).",
+      "gatewayFailed": "The OpenWA gateway did not respond as expected. Try again in a moment.",
+      "channelLocked": "This account already has conversations, so its WhatsApp channel can't be changed.",
+      "saveFailed": "Could not save the WhatsApp connection.",
+      "notConnected": "This account has no QR-connected WhatsApp session. Connect one first.",
+      "notOpenwa": "This account is not connected through QR (OpenWA).",
+      "phoneInvalid": "Enter the full phone number with its country code.",
+      "disconnectFailed": "Could not remove the session from the OpenWA gateway. Try again."
     }
   }
 }

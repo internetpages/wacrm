@@ -25,6 +25,7 @@ import {
 } from '@/lib/whatsapp/media-header-types';
 import { useAuth } from '@/hooks/use-auth';
 import { fetchAccountTemplates } from '@/lib/settings/account-catalog';
+import { getAccountChannel } from '@/lib/openwa/account';
 import { canEditTemplateCategory } from '@/lib/whatsapp/template-category-edit';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -144,6 +145,9 @@ export function TemplateManager() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  // OpenWA (QR) accounts keep templates as local text snippets (spec 5.6):
+  // no Meta sync, no header media or buttons, saved as approved.
+  const [openwa, setOpenwa] = useState(false);
   const [form, setForm] = useState<TemplateFormData>(emptyForm);
   // Non-null when the dialog is editing an existing row — switches the
   // submit handler from POST /submit to PATCH /[id] and changes the
@@ -204,7 +208,12 @@ export function TemplateManager() {
   async function fetchTemplates(acctId: string) {
     try {
       setLoading(true);
-      setTemplates(await fetchAccountTemplates(supabase, acctId));
+      const [rows, channel] = await Promise.all([
+        fetchAccountTemplates(supabase, acctId),
+        getAccountChannel(supabase, acctId),
+      ]);
+      setTemplates(rows);
+      setOpenwa(channel === 'openwa');
     } catch (err) {
       console.error('Failed to fetch templates:', err);
       toast.error(t('toastLoadFailed'));
@@ -290,7 +299,11 @@ export function TemplateManager() {
       // immediately should not show a stale list.
       if (accountId) await fetchTemplates(accountId);
       toast.success(
-        data.dry_run
+        openwa
+          ? isEdit
+            ? t('toastOpenwaUpdated')
+            : t('toastOpenwaSaved')
+          : data.dry_run
           ? isEdit
             ? t('toastSaveEditDry')
             : t('toastSaveNewDry')
@@ -526,15 +539,17 @@ export function TemplateManager() {
         description={t('description')}
         action={
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={handleSyncFromMeta}
-              disabled={syncing}
-              title={t('syncTitle')}
-            >
-              <RefreshCw className={`size-4 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? t('syncing') : t('syncFromMeta')}
-            </Button>
+            {!openwa && (
+              <Button
+                variant="outline"
+                onClick={handleSyncFromMeta}
+                disabled={syncing}
+                title={t('syncTitle')}
+              >
+                <RefreshCw className={`size-4 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? t('syncing') : t('syncFromMeta')}
+              </Button>
+            )}
             <Button onClick={openCreate}>
               <Plus className="size-4" />
               {t('newTemplate')}
@@ -542,6 +557,13 @@ export function TemplateManager() {
           </div>
         }
       />
+
+      {openwa && (
+        <div className="flex items-start gap-2 rounded border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          <AlertCircle className="size-4 mt-0.5 shrink-0" />
+          <p>{t('openwaNotice')}</p>
+        </div>
+      )}
 
       {templates.length === 0 ? (
         <Card>
@@ -682,7 +704,9 @@ export function TemplateManager() {
               {editingId ? t('dialogEditTitle') : t('dialogNewTitle')}
             </DialogTitle>
             <DialogDescription className="text-muted-foreground">
-              {editingId
+              {openwa
+                ? t('openwaNotice')
+                : editingId
                 ? t('dialogEditDesc')
                 : t('dialogNewDesc')}
             </DialogDescription>
@@ -774,6 +798,7 @@ export function TemplateManager() {
               </div>
             </div>
 
+            {!openwa && (
             <div className="space-y-2">
               <Label className="text-muted-foreground">{t('header')}</Label>
               <Select
@@ -905,6 +930,7 @@ export function TemplateManager() {
                 </div>
               )}
             </div>
+            )}
 
             <div className="space-y-2">
               <Label className="text-muted-foreground">{t('bodyText')}</Label>
@@ -962,6 +988,7 @@ export function TemplateManager() {
               />
             </div>
 
+            {!openwa && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <Label className="text-muted-foreground">{t('buttons')}</Label>
@@ -1095,6 +1122,7 @@ export function TemplateManager() {
                 </div>
               )}
             </div>
+            )}
           </div>
 
           <DialogFooter className="bg-popover border-border">
@@ -1115,6 +1143,8 @@ export function TemplateManager() {
                   <Loader2 className="size-4 animate-spin" />
                   {editingId ? t('saving') : t('submitting')}
                 </>
+              ) : openwa ? (
+                t('openwaSave')
               ) : editingId ? (
                 t('saveResubmit')
               ) : (

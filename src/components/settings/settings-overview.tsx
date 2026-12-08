@@ -28,6 +28,8 @@ interface OverviewCounts {
 interface WhatsAppStatus {
   configured: boolean;
   connected: boolean;
+  /** Connected by QR through OpenWA rather than the Meta Cloud API. */
+  openwa: boolean;
 }
 
 export function SettingsOverview({
@@ -119,18 +121,35 @@ export function SettingsOverview({
     // WhatsApp connection status — slower, independent.
     (async () => {
       setWhatsappLoading(true);
-      const [row, health] = await Promise.allSettled([
-        supabase
-          .from('whatsapp_config')
-          .select('phone_number_id')
-          .eq('account_id', acctId)
-          .maybeSingle(),
-        fetch('/api/whatsapp/config', { cache: 'no-store' }).then((r) => r.json()),
-      ]);
+      const row = await supabase
+        .from('whatsapp_config')
+        .select('phone_number_id, channel, openwa_session_id, openwa_status')
+        .eq('account_id', acctId)
+        .maybeSingle()
+        .then(
+          (r) => r.data,
+          () => null,
+        );
+      if (cancelled) return;
+      // OpenWA (QR) numbers: the session status is the health check; the
+      // Meta health route has no credentials to test for them.
+      if (row?.channel === 'openwa') {
+        setWhatsapp({
+          configured: !!row.openwa_session_id,
+          connected: row.openwa_status === 'ready',
+          openwa: true,
+        });
+        setWhatsappLoading(false);
+        return;
+      }
+      const health = await fetch('/api/whatsapp/config', { cache: 'no-store' })
+        .then((r) => r.json())
+        .catch(() => null);
       if (cancelled) return;
       setWhatsapp({
-        configured: row.status === 'fulfilled' && !!row.value.data?.phone_number_id,
-        connected: health.status === 'fulfilled' && !!health.value?.connected,
+        configured: !!row?.phone_number_id,
+        connected: !!health?.connected,
+        openwa: false,
       });
       setWhatsappLoading(false);
     })();
@@ -164,10 +183,12 @@ export function SettingsOverview({
       ) : whatsapp.connected ? (
         <>
           <StatusDot tone="ok" /> {t('connected')}
+          {whatsapp.openwa && ` · ${t('viaQr')}`}
         </>
       ) : (
         <>
           <StatusDot tone="muted" /> {t('needsReconnecting')}
+          {whatsapp.openwa && ` · ${t('viaQr')}`}
         </>
       ),
     },

@@ -300,6 +300,21 @@ export interface MessageReaction {
 /** Which transport an account's WhatsApp number uses (migration 061). */
 export type WhatsAppChannel = 'meta' | 'openwa';
 
+/**
+ * Last known OpenWA session state (migration 061's CHECK): OpenWA's own
+ * session statuses plus wacrm's `restricted`, set from `session.restriction`.
+ */
+export type OpenwaStatus =
+  | 'created'
+  | 'initializing'
+  | 'qr_ready'
+  | 'authenticating'
+  | 'ready'
+  | 'action_required'
+  | 'disconnected'
+  | 'failed'
+  | 'restricted';
+
 export interface WhatsAppConfig {
   id: string;
   user_id: string;
@@ -311,7 +326,9 @@ export interface WhatsAppConfig {
   /** Null on an OpenWA row; always set on a 'meta' row. */
   access_token: string | null;
   openwa_session_id?: string | null;
-  openwa_status?: string | null;
+  /** Id of the webhook registered on the OpenWA session. */
+  openwa_webhook_id?: string | null;
+  openwa_status?: OpenwaStatus | null;
   openwa_phone?: string | null;
   verify_token?: string;
   status: 'connected' | 'disconnected';

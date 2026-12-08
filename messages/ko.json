@@ -330,7 +330,8 @@
   },
   "Inbox": {
     "page": {
-      "whatsappNotConnected": "WhatsApp®이 연결되어 있지 않습니다. 설정으로 이동해 계정을 연결하세요."
+      "whatsappNotConnected": "WhatsApp®이 연결되어 있지 않습니다. 설정으로 이동해 계정을 연결하세요.",
+      "openwaNotConnected": "WhatsApp number not connected — reconnect in Settings"
     },
     "conversationList": {
       "searchPlaceholder": "대화 검색...",
@@ -1614,6 +1615,7 @@
       "notSetup": "아직 설정되지 않음",
       "connected": "연결됨",
       "needsReconnecting": "재연결 필요",
+      "viaQr": "QR (OpenWA)",
       "viewTeamMembers": "팀원 보기",
       "membersCount": "멤버 {count}명",
       "pendingInvites": "대기 중인 초대 {count}건",
@@ -1821,6 +1823,10 @@
       "toastLoadFailed": "템플릿을 불러오지 못했습니다",
       "toastSubmitFailed": "제출하지 못했습니다",
       "toastSubmitEditSuccess": "수정 사항이 제출되었습니다 — Meta는 보통 24시간 이내에 검토합니다.",
+      "openwaNotice": "This number is connected by QR (OpenWA): templates are saved text with variables, sent as plain messages. No Meta approval, header media or buttons.",
+      "openwaSave": "Save template",
+      "toastOpenwaSaved": "Template saved",
+      "toastOpenwaUpdated": "Template updated",
       "toastSubmitNewSuccess": "Meta에 제출되었습니다 — 일반적인 검토 시간은 24시간입니다. 상태는 자동으로 업데이트됩니다.",
       "toastSaveEditDry": "템플릿이 업데이트되었습니다 (드라이런 — Meta 호출 없음)",
       "toastSaveNewDry": "템플릿이 저장되었습니다 (드라이런 — Meta 호출 없음)",
@@ -1858,6 +1864,59 @@
       "ownerHint": "계정과 결제에 대한 전체 권한"
     },
     "whatsapp": {
+      "openwa": {
+        "channelLabel": "How do you want to connect WhatsApp?",
+        "channelOpenwa": "Connect with QR (OpenWA)",
+        "channelOpenwaDesc": "Link an existing WhatsApp number by scanning a QR code with your phone. Unofficial: the number can be banned.",
+        "channelMeta": "Meta Cloud API",
+        "channelMetaDesc": "The official WhatsApp Business Platform. Needs a Meta app, a WhatsApp Business Account and an access token.",
+        "riskTitle": "Before you connect a number",
+        "riskIntro": "QR connection drives WhatsApp Web through an unofficial gateway. WhatsApp may restrict or ban numbers it sees used this way.",
+        "riskDedicated": "Use a dedicated number for the business, never your personal one. A ban is usually permanent and takes the number's chats with it.",
+        "riskWarmup": "Warm up a new number: start with ordinary two-way conversations and raise your volume slowly over days, not hours.",
+        "riskNoColdBlasts": "No cold blasts: only message people who asked to hear from you. Bulk messages to bought or scraped lists get numbers banned fastest.",
+        "riskAccept": "I understand the ban risk and will connect a dedicated number.",
+        "connect": "Connect",
+        "connecting": "Connecting…",
+        "connectFailed": "Could not start the connection. Try again.",
+        "adminOnly": "Only account admins can connect or disconnect the number.",
+        "title": "QR connection (OpenWA)",
+        "description": "Your number is linked as a WhatsApp Web device through the OpenWA gateway.",
+        "status": {
+          "created": "Starting",
+          "initializing": "Starting",
+          "qr_ready": "Waiting for scan",
+          "authenticating": "Linking",
+          "ready": "Connected",
+          "action_required": "Action needed",
+          "disconnected": "Disconnected",
+          "failed": "Failed",
+          "restricted": "Restricted"
+        },
+        "connectedNumber": "Connected number",
+        "numberPending": "Waiting for the number…",
+        "notPairedYet": "Not linked yet",
+        "restrictedHelp": "WhatsApp has restricted this number. Stop sending for now; if the restriction stays, disconnect and use another number.",
+        "restartHelp": "The session stopped. Start it again to get a new QR code.",
+        "restart": "Start again",
+        "scanHelp": "On your phone, open WhatsApp → Settings → Linked devices → Link a device, then scan this code.",
+        "qrAlt": "WhatsApp QR code",
+        "waitingQr": "Waiting for the QR code…",
+        "usePairingCode": "Use pairing code instead",
+        "useQr": "Use QR code instead",
+        "pairingPhoneLabel": "Phone number with country code",
+        "pairingPhonePlaceholder": "15551234567",
+        "getCode": "Get code",
+        "pairingHelp": "On your phone, open WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead, and enter this code.",
+        "pairingFailed": "Could not get a pairing code.",
+        "disconnect": "Disconnect",
+        "disconnectConfirmTitle": "Disconnect this number?",
+        "disconnectConfirmDesc": "The number is logged out of this CRM and stops receiving messages here. You can connect again later with a new QR code.",
+        "cancel": "Cancel",
+        "disconnectFailed": "Could not disconnect the number. Try again.",
+        "disconnectedToast": "Number disconnected",
+        "connectedToast": "WhatsApp number connected"
+      },
       "title": "WhatsApp 연결",
       "description": "Meta WhatsApp 비즈니스 API를 연결하세요. 자격 증명, 웹훅, 설정 단계가 모두 여기 있습니다.",
       "tokenCorrupted": "저장된 토큰을 복호화할 수 없습니다",
@@ -2981,7 +3040,20 @@
       "alreadyExists": "이 계정에 {name} ({language}) 템플릿이 이미 있습니다. 새로 만들지 말고 기존 템플릿을 수정하거나 다시 제출하세요.",
       "submitFailed": "템플릿을 제출하지 못했습니다.",
       "metaApiStatus": "Meta API 오류: {status}",
-      "syncFailed": "템플릿을 동기화하지 못했습니다"
+      "syncFailed": "템플릿을 동기화하지 못했습니다",
+      "metaOnlyOpenwa": "Not available on QR-connected (OpenWA) numbers: templates there are saved locally and need no Meta approval."
+    },
+    "openwa": {
+      "acceptRiskRequired": "Tick the box confirming you have read the ban-risk notice before connecting a number by QR.",
+      "siteUrlMissing": "NEXT_PUBLIC_SITE_URL is not set to a valid http(s) URL, so OpenWA has no address to deliver messages to. Set it to this app's public URL and restart.",
+      "gatewayNotConfigured": "The OpenWA gateway is not configured on this server (OPENWA_BASE_URL and OPENWA_API_KEY).",
+      "gatewayFailed": "The OpenWA gateway did not respond as expected. Try again in a moment.",
+      "channelLocked": "This account already has conversations, so its WhatsApp channel can't be changed.",
+      "saveFailed": "Could not save the WhatsApp connection.",
+      "notConnected": "This account has no QR-connected WhatsApp session. Connect one first.",
+      "notOpenwa": "This account is not connected through QR (OpenWA).",
+      "phoneInvalid": "Enter the full phone number with its country code.",
+      "disconnectFailed": "Could not remove the session from the OpenWA gateway. Try again."
     }
   }
 }

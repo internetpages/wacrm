@@ -30,9 +30,16 @@ export async function GET() {
 
     const { data: config } = await supabase
       .from('whatsapp_config')
-      .select('phone_number_id, access_token, status')
+      .select('phone_number_id, access_token, status, channel')
       .eq('account_id', accountId)
       .maybeSingle()
+
+    // OpenWA (QR) numbers have no Meta quality rating or messaging tier;
+    // their health is the session status in Settings. No content: the
+    // dashboard chip renders nothing.
+    if (config?.channel === 'openwa') {
+      return new NextResponse(null, { status: 204 })
+    }
 
     if (!config || config.status !== 'connected' || !config.phone_number_id) {
       return reply({ state: 'disconnected', ...EMPTY })

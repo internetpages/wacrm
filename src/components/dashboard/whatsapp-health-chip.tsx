@@ -22,7 +22,8 @@ export function WhatsAppHealthChip() {
   useEffect(() => {
     let cancelled = false
     fetch('/api/whatsapp/health')
-      .then((res) => (res.ok ? (res.json() as Promise<PhoneHealth>) : null))
+      // 204: an OpenWA (QR) account, which has no Meta phone health.
+      .then((res) => (res.ok && res.status !== 204 ? (res.json() as Promise<PhoneHealth>) : null))
       .then((body) => {
         if (!cancelled && body) setHealth(body)
       })
