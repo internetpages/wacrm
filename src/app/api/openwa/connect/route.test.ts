@@ -86,7 +86,7 @@ function makeClient() {
 
 beforeEach(() => {
   __resetRateLimitForTests()
-  h.tables = { whatsapp_config: [], openwa_session_secrets: [], conversations: [] }
+  h.tables = { whatsapp_config: [], openwa_session_secrets: [], conversations: [], broadcasts: [] }
   h.db = createFakeSupabase(h.tables)
   h.role = 'admin'
   h.requiredRoles = []
@@ -243,6 +243,59 @@ describe('POST /api/openwa/connect', () => {
       waba_id: null,
       access_token: null,
       openwa_session_id: 'sess-1',
+    })
+  })
+
+  describe('open broadcasts (a Meta campaign must not be picked up by the OpenWA cron)', () => {
+    function metaRow() {
+      h.tables.whatsapp_config.push({
+        id: 'cfg-meta',
+        account_id: ACCOUNT,
+        channel: 'meta',
+        phone_number_id: '123',
+        access_token: 'enc',
+        status: 'connected',
+      })
+    }
+
+    it('switching to OpenWA is refused while a broadcast is sending', async () => {
+      metaRow()
+      // A capped Meta pass leaves the campaign `sending` with pending recipients.
+      h.tables.broadcasts.push({ id: 'bc-meta', account_id: ACCOUNT, status: 'sending' })
+      h.tables.broadcasts.push({ id: 'bc-other', account_id: 'acc-other', status: 'sending' })
+
+      const res = await connect({ acceptRisk: true })
+
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({
+        error: 'Finish or cancel running broadcasts before switching to OpenWA.',
+        code: 'broadcasts_open',
+      })
+      expect(h.client.createSession).not.toHaveBeenCalled()
+      expect(h.tables.whatsapp_config[0]).toMatchObject({ channel: 'meta', phone_number_id: '123' })
+
+      // A scheduled one blocks too, also with no config row yet.
+      h.tables.whatsapp_config.length = 0
+      h.tables.broadcasts[0].status = 'scheduled'
+      const scheduled = await connect({ acceptRisk: true })
+      expect(scheduled.status).toBe(409)
+      expect(h.client.createSession).not.toHaveBeenCalled()
+    })
+
+    it('switching to OpenWA is allowed once broadcasts are finished', async () => {
+      metaRow()
+      h.tables.broadcasts.push(
+        { id: 'bc-sent', account_id: ACCOUNT, status: 'sent' },
+        { id: 'bc-failed', account_id: ACCOUNT, status: 'failed' },
+        // A saved draft has no recipients and nothing sends it on its own.
+        { id: 'bc-draft', account_id: ACCOUNT, status: 'draft' },
+        { id: 'bc-other', account_id: 'acc-other', status: 'sending' },
+      )
+
+      const res = await connect({ acceptRisk: true })
+
+      expect(res.status).toBe(200)
+      expect(h.tables.whatsapp_config[0]).toMatchObject({ channel: 'openwa', openwa_session_id: 'sess-1' })
     })
   })
 

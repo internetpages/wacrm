@@ -3059,6 +3059,7 @@
       "gatewayNotConfigured": "The OpenWA gateway is not configured on this server (OPENWA_BASE_URL and OPENWA_API_KEY).",
       "gatewayFailed": "The OpenWA gateway did not respond as expected. Try again in a moment.",
       "channelLocked": "This account already has conversations, so its WhatsApp channel can't be changed.",
+      "broadcastsOpen": "Finish or cancel running broadcasts before switching to OpenWA.",
       "saveFailed": "Could not save the WhatsApp connection.",
       "notConnected": "This account has no QR-connected WhatsApp session. Connect one first.",
       "notOpenwa": "This account is not connected through QR (OpenWA).",

@@ -17,6 +17,9 @@ import { encrypt } from '@/lib/whatsapp/encryption'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 
+/** Broadcast statuses that still have sending ahead of them (see the switch guard). */
+const OPEN_BROADCAST_STATUSES = ['scheduled', 'sending']
+
 const t = getT('Api')
 
 interface ExistingConfig {
@@ -140,6 +143,26 @@ export async function POST(request: Request) {
       }
       if (convs && convs.length > 0) {
         return NextResponse.json({ error: t('openwa.channelLocked') }, { status: 409 })
+      }
+
+      // Nor may a broadcast still be open: Meta broadcast delivery writes no
+      // conversations, and a capped Meta campaign stays `sending` with
+      // pending recipients, which the OpenWA cron would otherwise pick up
+      // and send over OpenWA (broadcast-reconcile.ts). Statuses (001):
+      // draft | scheduled | sending | sent | failed. A draft has no
+      // recipients and nothing sends it on its own, so it does not block.
+      const { data: open, error: openErr } = await supabaseAdmin()
+        .from('broadcasts')
+        .select('id')
+        .eq('account_id', accountId)
+        .in('status', OPEN_BROADCAST_STATUSES)
+        .limit(1)
+      if (openErr) {
+        console.error('[openwa/connect] broadcast check failed:', openErr.message)
+        return NextResponse.json({ error: t('openwa.saveFailed') }, { status: 500 })
+      }
+      if (open && open.length > 0) {
+        return NextResponse.json({ error: t('openwa.broadcastsOpen'), code: 'broadcasts_open' }, { status: 409 })
       }
     }
 
