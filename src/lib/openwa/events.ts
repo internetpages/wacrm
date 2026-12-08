@@ -316,19 +316,12 @@ export async function handleOpenwaEcho(
   await sleep(opts.graceMs ?? ECHO_GRACE_MS)
 
   const db = supabaseAdmin()
-  const { data: existing, error: lookupError } = await db
-    .from('messages')
-    .select('id, conversations!inner(account_id)')
-    .eq('message_id', data.id)
-    .eq('conversations.account_id', cfg.account_id)
-    .limit(1)
-    .maybeSingle()
-  if (lookupError) {
+  const found = await findAccountMessageByOpenwaId(cfg.account_id, data.id)
+  if (found === 'error') {
     // Unknown: recording it could duplicate our own send and pause automation for nothing.
-    console.error('[openwa] echo lookup failed:', lookupError.message)
     return 'ignored'
   }
-  if (existing) return 'skipped_own_send'
+  if (found) return 'skipped_own_send'
 
   // The customer is the recipient, resolved by the inbound identity rules.
   const thread = await resolveThread(
@@ -392,6 +385,41 @@ export async function handleOpenwaEcho(
   if (pauseError) console.error('[openwa] phone reply flow pause failed:', pauseError.message)
 
   return 'recorded_phone_reply'
+}
+
+/**
+ * Whether this account holds a message with this OpenWA id, in either
+ * spelling. wacrm stores the send response's `messageId`, which OpenWA's
+ * docs/06-api-specification.md §6.4.2 shows serialized
+ * (`true_<chat>_<hash>`). §6.6 gives `message.sent` data "the same message
+ * object shape as message.received" but never shows the format of its
+ * `id`, and no live gateway has confirmed the two are equal. So an id
+ * matches exactly, or by its trailing `_`-separated hash: a stored bare
+ * hash, or a stored serialized id ending in `_<hash>`.
+ */
+async function findAccountMessageByOpenwaId(accountId: string, id: string): Promise<boolean | 'error'> {
+  const hash = id.slice(id.lastIndexOf('_') + 1)
+  for (const exact of [true, false]) {
+    const query = supabaseAdmin()
+      .from('messages')
+      .select('id, conversations!inner(account_id)')
+      .eq('conversations.account_id', accountId)
+    const { data, error } = await (exact
+      ? // Exact, or the stored id is the echo's bare hash.
+        query.in('message_id', hash === id ? [id] : [id, hash])
+      : // The stored id is serialized and the echo carries the bare hash
+        // (or another chat spelling of it): match the whole trailing segment.
+        query.like('message_id', `%\\_${hash.replace(/[\\%_]/g, '\\$&')}`)
+    )
+      .limit(1)
+      .maybeSingle()
+    if (error) {
+      console.error('[openwa] echo lookup failed:', error.message)
+      return 'error'
+    }
+    if (data) return true
+  }
+  return false
 }
 
 // ------------------------------------------------------------ message.ack

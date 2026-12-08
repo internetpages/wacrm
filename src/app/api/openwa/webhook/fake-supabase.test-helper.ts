@@ -71,6 +71,20 @@ export function createFakeSupabase(tables: FakeTables) {
         filters.push((r) => (readColumn(r, column) ?? null) === value)
         return builder
       },
+      // SQL LIKE: `%` any run, `_` one character, `\` escapes the next one.
+      like: (column: string, pattern: string) => {
+        let source = ''
+        for (let i = 0; i < pattern.length; i += 1) {
+          const c = pattern[i]
+          if (c === '\\' && i + 1 < pattern.length) source += pattern[++i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          else if (c === '%') source += '[\\s\\S]*'
+          else if (c === '_') source += '[\\s\\S]'
+          else source += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        }
+        const re = new RegExp(`^${source}$`)
+        filters.push((r) => re.test(String(readColumn(r, column) ?? '')))
+        return builder
+      },
       lt: (column: string, value: string) => {
         filters.push((r) => String(readColumn(r, column)) < value)
         return builder

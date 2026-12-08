@@ -145,6 +145,40 @@ describe('handleOpenwaEcho', () => {
     expect(h.tables.messages.filter((m) => m.conversation_id === 'conv-1')).toHaveLength(1)
   })
 
+  // §6.4.2 shows the send response's messageId serialized
+  // (`true_<chat>_<hash>`); the format of message.sent's data.id is not
+  // shown anywhere, so both spellings must match.
+  it('stored serialized id matches an echo carrying the bare hash', async () => {
+    h.tables.messages.push({ id: 'm-1', conversation_id: 'conv-1', sender_type: 'agent', message_id: ECHO_ID })
+
+    expect(await handleOpenwaEcho(CFG, echo({ id: '3EB0PHONE789' }), noWait)).toBe('skipped_own_send')
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+    expect(h.tables.flow_runs[0].status).toBe('active')
+  })
+
+  it('stored bare hash matches an echo carrying the serialized id', async () => {
+    h.tables.messages.push({ id: 'm-1', conversation_id: 'conv-1', sender_type: 'agent', message_id: '3EB0PHONE789' })
+
+    expect(await handleOpenwaEcho(CFG, echo(), noWait)).toBe('skipped_own_send')
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+    expect(h.tables.flow_runs[0].status).toBe('active')
+  })
+
+  it('a different hash in the same account is still recorded as a phone reply', async () => {
+    h.tables.messages.push(
+      { id: 'm-1', conversation_id: 'conv-1', sender_type: 'agent', message_id: 'true_15551230000@c.us_3EB0OTHER111' },
+      { id: 'm-2', conversation_id: 'conv-1', sender_type: 'agent', message_id: '3EB0OTHER222' },
+      // Shares only a suffix with the echo's hash, not the whole segment.
+      { id: 'm-3', conversation_id: 'conv-1', sender_type: 'agent', message_id: 'true_15551230000@c.us_X3EB0PHONE789' },
+    )
+
+    expect(await handleOpenwaEcho(CFG, echo(), noWait)).toBe('recorded_phone_reply')
+    expect(h.tables.messages.filter((m) => m.message_id === ECHO_ID)).toHaveLength(1)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(true)
+  })
+
   it('group echo is ignored', async () => {
     const sleep = vi.fn(async () => {})
     const group = echo({ to: '120363000000000000@g.us', chatId: '120363000000000000@g.us', isGroup: true, kind: 'group' })
