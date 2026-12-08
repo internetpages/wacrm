@@ -169,6 +169,63 @@ describe('OpenwaClient', () => {
     })
   })
 
+  it('sendBulk sends a client batchId when given', async () => {
+    const { client, calls } = clientWith(202, { batchId: 'wacrm-b1-0-1', status: 'pending', totalMessages: 1 })
+    const res = await client.sendBulk('s1', {
+      batchId: 'wacrm-b1-0-1',
+      messages: [{ chatId: '1@c.us', text: 'Hello' }],
+      delayBetweenMessages: 20000,
+    })
+    expect(res).toEqual({ batchId: 'wacrm-b1-0-1' })
+    // docs/06 §6.4.2 POST .../messages/send-bulk: body { batchId?, messages, options }; a
+    // duplicate client batchId is rejected with 400.
+    expect(calls[0].body).toEqual({
+      batchId: 'wacrm-b1-0-1',
+      messages: [{ chatId: '1@c.us', type: 'text', content: { text: 'Hello' } }],
+      options: { delayBetweenMessages: 20000 },
+    })
+  })
+
+  it('sendBulk surfaces a duplicate batchId as OpenwaError 400', async () => {
+    const { client } = clientWith(400, { statusCode: 400, message: 'Batch wacrm-b1-0-1 already exists', error: 'Bad Request' })
+    const err = await client
+      .sendBulk('s1', { batchId: 'wacrm-b1-0-1', messages: [{ chatId: '1@c.us', text: 'x' }], delayBetweenMessages: 20000 })
+      .catch((e) => e)
+    expect(err).toBeInstanceOf(OpenwaError)
+    expect(err.status).toBe(400)
+  })
+
+  it('getBatch reads the batch status and per-item results', async () => {
+    // docs/06 §6.4.2 GET .../messages/batch/:batchId: { batchId, status, progress, results[], startedAt, completedAt }
+    const { client, calls } = clientWith(200, {
+      batchId: 'wacrm-b1-0-1',
+      status: 'processing',
+      progress: { total: 3, sent: 1, failed: 1, pending: 1, cancelled: 0 },
+      results: [
+        { chatId: '1@c.us', status: 'sent', messageId: 'true_1@c.us_3EB0AAA', sentAt: '2026-12-08T10:00:00.000Z' },
+        { chatId: '2@c.us', status: 'failed', error: { code: 'SEND_PACING_LIMITED', message: 'Daily cap reached' } },
+      ],
+      startedAt: '2026-12-08T10:00:00.000Z',
+      completedAt: null,
+    })
+    const res = await client.getBatch('s1', 'wacrm-b1-0-1')
+    expect(calls[0].url).toBe(`${BASE}/api/sessions/s1/messages/batch/wacrm-b1-0-1`)
+    expect(calls[0].init.method).toBe('GET')
+    expect(res).toEqual({
+      batchId: 'wacrm-b1-0-1',
+      status: 'processing',
+      results: [
+        { chatId: '1@c.us', status: 'sent', messageId: 'true_1@c.us_3EB0AAA', sentAt: '2026-12-08T10:00:00.000Z', error: null },
+        { chatId: '2@c.us', status: 'failed', messageId: null, sentAt: null, error: { code: 'SEND_PACING_LIMITED', message: 'Daily cap reached' } },
+      ],
+    })
+  })
+
+  it('getBatch tolerates a batch with no results yet', async () => {
+    const { client } = clientWith(200, { batchId: 'b', status: 'pending', progress: { total: 1, sent: 0, failed: 0, pending: 1, cancelled: 0 } })
+    expect(await client.getBatch('s1', 'b')).toEqual({ batchId: 'b', status: 'pending', results: [] })
+  })
+
   it('createSession posts the name and returns the id', async () => {
     const { client, calls } = clientWith(201, { id: 'sess-1', name: 'acct', status: 'created' })
     const res = await client.createSession('acct')

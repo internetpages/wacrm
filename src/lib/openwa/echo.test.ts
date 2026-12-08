@@ -190,3 +190,74 @@ describe('handleOpenwaEcho', () => {
     expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
   })
 })
+
+// Bulk sends (POST .../messages/send-bulk, OpenWA docs/06-api-specification.md
+// §6.4.2) return no per-item message ids, and §6.6 says `message.sent` fires
+// for every outbound message of the session with nothing linking it to a
+// batch. So a broadcast item's echo must be recognised from the recipient
+// row: by an id already stored on it, or by its chat and rendered text.
+describe('handleOpenwaEcho for broadcast sends', () => {
+  const BROADCAST_TEXT = 'Hi Ada, the sale starts today'
+
+  function broadcastRecipient(over: Record<string, unknown> = {}) {
+    return {
+      id: 'rcpt-1',
+      broadcast_id: 'bc-1',
+      contact_id: 'contact-1',
+      status: 'pending',
+      whatsapp_message_id: null,
+      openwa_batch_id: 'wacrm-bc-1-0-1',
+      openwa_chat_id: CUSTOMER_CHAT,
+      openwa_text: BROADCAST_TEXT,
+      openwa_submitted_at: '2026-12-08T10:00:00.000Z',
+      ...over,
+    }
+  }
+
+  beforeEach(() => {
+    h.tables.broadcasts = [
+      { id: 'bc-1', account_id: 'acc-1' },
+      { id: 'bc-x', account_id: 'acc-2' },
+    ]
+    h.tables.broadcast_recipients = []
+  })
+
+  function expectNothingRecorded() {
+    expect(h.tables.messages).toHaveLength(0)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+    expect(h.tables.flow_runs[0].status).toBe('active')
+  }
+
+  it('broadcast echo matched by chat and text is skipped and stores the message id', async () => {
+    h.tables.broadcast_recipients.push(broadcastRecipient())
+
+    expect(await handleOpenwaEcho(CFG, echo({ body: BROADCAST_TEXT }), noWait)).toBe('skipped_own_send')
+
+    expectNothingRecorded()
+    expect(h.tables.broadcast_recipients[0]).toMatchObject({ whatsapp_message_id: ECHO_ID, status: 'sent' })
+  })
+
+  it('broadcast echo matched by stored message id is skipped', async () => {
+    // Filled earlier from the batch results, in the bare-hash spelling.
+    h.tables.broadcast_recipients.push(broadcastRecipient({ whatsapp_message_id: '3EB0PHONE789', status: 'delivered' }))
+
+    expect(await handleOpenwaEcho(CFG, echo({ body: BROADCAST_TEXT }), noWait)).toBe('skipped_own_send')
+
+    expectNothingRecorded()
+    expect(h.tables.broadcast_recipients[0]).toMatchObject({ whatsapp_message_id: '3EB0PHONE789', status: 'delivered' })
+  })
+
+  it('phone reply to a broadcast recipient with different text is recorded', async () => {
+    h.tables.broadcast_recipients.push(broadcastRecipient())
+    // Another account's broadcast with this exact chat and text is not ours.
+    h.tables.broadcast_recipients.push(
+      broadcastRecipient({ id: 'rcpt-x', broadcast_id: 'bc-x', openwa_text: 'typed on the phone' }),
+    )
+
+    expect(await handleOpenwaEcho(CFG, echo(), noWait)).toBe('recorded_phone_reply')
+
+    expect(h.tables.messages).toHaveLength(1)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(true)
+    expect(h.tables.broadcast_recipients.map((r) => r.whatsapp_message_id)).toEqual([null, null])
+  })
+})

@@ -42,6 +42,10 @@ import {
   deliverBroadcast,
   BroadcastError,
 } from '@/lib/whatsapp/broadcast-core';
+import {
+  claimBroadcastDelivery,
+  releaseBroadcastDelivery,
+} from '@/lib/whatsapp/broadcast-resume';
 
 export async function POST(request: Request) {
   try {
@@ -77,7 +81,29 @@ export async function POST(request: Request) {
     // Fan out after the response is sent. Uses the same service-role
     // client — no request-scoped auth needed for the Meta calls or
     // the account-scoped row updates.
-    after(() => deliverBroadcast(ctx.supabase, plan));
+    if (plan.channel === 'openwa') {
+      // OpenWA account: deliverBroadcast hands the plan to OpenWA's paced
+      // bulk send (Meta credentials are never decrypted). It holds the
+      // broadcast's delivery lock, as a resume and the cron do, so no two
+      // passes number their batches alike. A failure (e.g. session not
+      // connected) leaves the unsent recipients pending: a resume retries
+      // them, and the cron retries a chunk already written ahead.
+      after(async () => {
+        if (!(await claimBroadcastDelivery(ctx.supabase, ctx.accountId, plan.broadcastId))) return;
+        try {
+          await deliverBroadcast(ctx.supabase, plan);
+        } catch (err) {
+          console.error(
+            '[v1/broadcasts] OpenWA delivery failed:',
+            err instanceof Error ? err.message : err
+          );
+        } finally {
+          await releaseBroadcastDelivery(ctx.supabase, plan.broadcastId);
+        }
+      });
+    } else {
+      after(() => deliverBroadcast(ctx.supabase, plan));
+    }
 
     return ok(
       {

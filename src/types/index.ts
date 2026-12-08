@@ -444,7 +444,9 @@ export interface Deal {
 }
 
 export type BroadcastStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
-export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
+/** 'deferred' (migration 062): refused by OpenWA's daily pacing cap; the
+ *  cron resubmits it. Never set on a Meta broadcast. */
+export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed' | 'deferred';
 
 export interface Broadcast {
   id: string;
@@ -500,6 +502,16 @@ export interface BroadcastRecipient {
    * Added in migration 038; null on rows created before it.
    */
   template_params?: string[] | null;
+  /** OpenWA send-bulk batch (migration 062). All NULL on Meta recipients. */
+  openwa_batch_id?: string | null;
+  openwa_attempt?: number | null;
+  /** Chat and rendered text sent, used to recognise the item's echo. */
+  openwa_chat_id?: string | null;
+  openwa_text?: string | null;
+  /** NULL while a written-ahead batch submit is unconfirmed. */
+  openwa_submitted_at?: string | null;
+  /** When OpenWA's pacing cap deferred the recipient. */
+  openwa_deferred_at?: string | null;
   created_at: string;
   contact?: Contact;
 }

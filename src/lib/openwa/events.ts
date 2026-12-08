@@ -16,9 +16,11 @@ import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import { applyBroadcastRecipientStatus } from '@/lib/whatsapp/broadcast-recipient-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { mirrorInboundMedia, type MirrorStorage } from '@/lib/whatsapp/mirror-inbound-media'
+import { matchBroadcastEcho } from './broadcast'
 import { phoneFromChatId } from './chat-id'
 import { createOpenwaClient } from './client'
 import { matchNumberedReply, type NumberedOption } from './menu'
+import { openwaIdExactCandidates, openwaIdHashPattern } from './message-id'
 import {
   nonIndividualChatReason,
   normalizeOpenwaMessage,
@@ -323,6 +325,16 @@ export async function handleOpenwaEcho(
   }
   if (found) return 'skipped_own_send'
 
+  // A broadcast item (bulk sends return no per-item ids at submit).
+  const broadcastSend = await matchBroadcastEcho(db, cfg.account_id, {
+    id: data.id,
+    to: data.to,
+    body: data.body ?? '',
+    timestamp: data.timestamp,
+  })
+  if (broadcastSend === 'error') return 'ignored'
+  if (broadcastSend) return 'skipped_own_send'
+
   // The customer is the recipient, resolved by the inbound identity rules.
   const thread = await resolveThread(
     {
@@ -389,16 +401,9 @@ export async function handleOpenwaEcho(
 
 /**
  * Whether this account holds a message with this OpenWA id, in either
- * spelling. wacrm stores the send response's `messageId`, which OpenWA's
- * docs/06-api-specification.md §6.4.2 shows serialized
- * (`true_<chat>_<hash>`). §6.6 gives `message.sent` data "the same message
- * object shape as message.received" but never shows the format of its
- * `id`, and no live gateway has confirmed the two are equal. So an id
- * matches exactly, or by its trailing `_`-separated hash: a stored bare
- * hash, or a stored serialized id ending in `_<hash>`.
+ * spelling (exact or trailing hash; see ./message-id).
  */
 async function findAccountMessageByOpenwaId(accountId: string, id: string): Promise<boolean | 'error'> {
-  const hash = id.slice(id.lastIndexOf('_') + 1)
   for (const exact of [true, false]) {
     const query = supabaseAdmin()
       .from('messages')
@@ -406,10 +411,10 @@ async function findAccountMessageByOpenwaId(accountId: string, id: string): Prom
       .eq('conversations.account_id', accountId)
     const { data, error } = await (exact
       ? // Exact, or the stored id is the echo's bare hash.
-        query.in('message_id', hash === id ? [id] : [id, hash])
+        query.in('message_id', openwaIdExactCandidates(id))
       : // The stored id is serialized and the echo carries the bare hash
         // (or another chat spelling of it): match the whole trailing segment.
-        query.like('message_id', `%\\_${hash.replace(/[\\%_]/g, '\\$&')}`)
+        query.like('message_id', openwaIdHashPattern(id))
     )
       .limit(1)
       .maybeSingle()

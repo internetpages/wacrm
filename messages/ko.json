@@ -910,6 +910,7 @@
       "delivered": "전달됨",
       "read": "읽음",
       "replied": "응답함",
+      "deferred": "연기됨",
       "unknown": "알 수 없음"
     },
     "detail": {
@@ -963,6 +964,7 @@
       "unknownContact": "알 수 없음"
     },
     "new": {
+      "toastOpenwaStartFailed": "The broadcast was saved but could not be started: {error}. Open it and select Resume sending.",
       "title": "새 브로드캐스트",
       "subtitle": "연락처에 보낼 브로드캐스트 메시지를 만듭니다.",
       "steps": {
@@ -985,6 +987,8 @@
       "back": "뒤로",
       "cancel": "취소",
       "chooseTemplate": {
+        "openwaTitle": "Choose a Saved Message",
+        "openwaSubtitle": "This number is connected by QR (OpenWA): the broadcast sends the text of a saved template as a plain message. No Meta template or approval is needed.",
         "title": "템플릿 선택",
         "subtitle": "브로드캐스트에 사용할 승인된 메시지 템플릿을 선택하세요.",
         "noTemplates": "사용 가능한 템플릿이 없습니다.",
@@ -1068,6 +1072,8 @@
         "sampleCompany": "예시 주식회사"
       },
       "scheduleSend": {
+        "openwaWarning": "Send only to people who expect to hear from you.",
+        "openwaPacing": "Messages go out from the server about 20 seconds apart. Recipients over the number's daily sending limit are sent the next day.",
         "title": "검토 및 전송",
         "subtitle": "브로드캐스트 이름을 입력하고 전송을 확인하세요.",
         "broadcastName": "브로드캐스트 이름",
@@ -2976,7 +2982,8 @@
       "recipientsRequired": "`recipients`(권장) 또는 `phone_numbers`를 제공하세요 — 비어 있지 않은 배열이어야 합니다",
       "templateNameRequired": "템플릿 이름은 필수입니다",
       "templateMalformed": "로컬 템플릿 데이터가 손상되었습니다 — 브로드캐스트 전에 설정에서 \"Meta에서 동기화\"를 실행해 복구하세요.",
-      "invalidPhoneFormat": "전화번호 형식이 올바르지 않습니다"
+      "invalidPhoneFormat": "전화번호 형식이 올바르지 않습니다",
+      "openwaServerDelivery": "This number is connected by QR (OpenWA). Its broadcasts are sent from the server with pacing; start one from the broadcast wizard or resume it from the broadcast page."
     },
     "whatsappConfig": {
       "fetchFailed": "설정을 가져오지 못했습니다",

@@ -52,8 +52,48 @@ export interface OpenwaClient {
   ): Promise<{ mimetype: string; data: string; filename?: string }>
   sendBulk(
     id: string,
-    args: { messages: { chatId: string; text: string }[]; delayBetweenMessages: number },
+    args: { batchId?: string; messages: { chatId: string; text: string }[]; delayBetweenMessages: number },
   ): Promise<{ batchId: string }>
+  getBatch(id: string, batchId: string): Promise<OpenwaBatch>
+}
+
+export type OpenwaBatchStatus = 'pending' | 'processing' | 'completed' | 'cancelled' | 'failed'
+
+export interface OpenwaBatchResult {
+  chatId: string
+  status: 'sent' | 'failed'
+  messageId: string | null
+  sentAt: string | null
+  error: { code: string; message: string } | null
+}
+
+export interface OpenwaBatch {
+  batchId: string
+  status: OpenwaBatchStatus | string
+  results: OpenwaBatchResult[]
+}
+
+interface RawBatchResult {
+  chatId?: unknown
+  status?: unknown
+  messageId?: unknown
+  sentAt?: unknown
+  error?: { code?: unknown; message?: unknown } | null
+}
+
+function toBatchResult(r: RawBatchResult): OpenwaBatchResult | null {
+  if (typeof r.chatId !== 'string' || (r.status !== 'sent' && r.status !== 'failed')) return null
+  const error =
+    r.error && typeof r.error === 'object'
+      ? { code: typeof r.error.code === 'string' ? r.error.code : 'UNKNOWN', message: typeof r.error.message === 'string' ? r.error.message : '' }
+      : null
+  return {
+    chatId: r.chatId,
+    status: r.status,
+    messageId: typeof r.messageId === 'string' && r.messageId ? r.messageId : null,
+    sentAt: typeof r.sentAt === 'string' && r.sentAt ? r.sentAt : null,
+    error,
+  }
 }
 
 interface RequestOptions {
@@ -274,14 +314,28 @@ export function createOpenwaClient(
       if (args.messages.length > OPENWA_BULK_MAX_MESSAGES) {
         throw new Error(`OpenWA send-bulk accepts at most ${OPENWA_BULK_MAX_MESSAGES} messages (got ${args.messages.length})`)
       }
-      // POST .../messages/send-bulk: SendBulkMessageDto { messages: [{ chatId, type, content }], options }
+      // POST .../messages/send-bulk: SendBulkMessageDto { batchId?, messages: [{ chatId, type, content }], options }.
+      // A client batchId makes a retried submit safe: a duplicate is refused with 400.
       const res = await json<{ batchId: string }>('POST', `${session(id)}/messages/send-bulk`, {
         body: {
+          ...(args.batchId ? { batchId: args.batchId } : {}),
           messages: args.messages.map((m) => ({ chatId: m.chatId, type: 'text', content: { text: m.text } })),
           options: { delayBetweenMessages: args.delayBetweenMessages },
         },
       })
       return { batchId: res.batchId }
+    },
+
+    async getBatch(id, batchId) {
+      // GET .../messages/batch/:batchId -> { batchId, status, progress, results: [{ chatId, status, messageId?, sentAt?, error? }] }
+      const res = await json<{ batchId?: string; status?: string; results?: RawBatchResult[] }>(
+        'GET',
+        `${session(id)}/messages/batch/${encodeURIComponent(batchId)}`,
+      )
+      const results = (Array.isArray(res.results) ? res.results : [])
+        .map(toBatchResult)
+        .filter((r): r is OpenwaBatchResult => r !== null)
+      return { batchId: res.batchId ?? batchId, status: res.status ?? 'pending', results }
     },
   }
 }

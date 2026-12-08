@@ -910,6 +910,7 @@
       "delivered": "Delivered",
       "read": "Read",
       "replied": "Replied",
+      "deferred": "Deferred",
       "unknown": "Unknown"
     },
     "detail": {
@@ -963,6 +964,7 @@
       "unknownContact": "Unknown"
     },
     "new": {
+      "toastOpenwaStartFailed": "The broadcast was saved but could not be started: {error}. Open it and select Resume sending.",
       "title": "New Broadcast",
       "subtitle": "Create and send a broadcast message to your contacts.",
       "steps": {
@@ -985,6 +987,8 @@
       "back": "Back",
       "cancel": "Cancel",
       "chooseTemplate": {
+        "openwaTitle": "Choose a Saved Message",
+        "openwaSubtitle": "This number is connected by QR (OpenWA): the broadcast sends the text of a saved template as a plain message. No Meta template or approval is needed.",
         "title": "Choose a Template",
         "subtitle": "Select an approved message template for your broadcast.",
         "noTemplates": "No templates available.",
@@ -1068,6 +1072,8 @@
         "sampleCompany": "Acme Corp"
       },
       "scheduleSend": {
+        "openwaWarning": "Send only to people who expect to hear from you.",
+        "openwaPacing": "Messages go out from the server about 20 seconds apart. Recipients over the number's daily sending limit are sent the next day.",
         "title": "Review & Send",
         "subtitle": "Give your broadcast a name and confirm sending.",
         "broadcastName": "Broadcast Name",
@@ -2976,7 +2982,8 @@
       "recipientsRequired": "Provide either `recipients` (preferred) or `phone_numbers` — must be a non-empty array",
       "templateNameRequired": "template_name is required",
       "templateMalformed": "Template row is malformed locally — run \"Sync from Meta\" in Settings to repair it before broadcasting.",
-      "invalidPhoneFormat": "Invalid phone number format"
+      "invalidPhoneFormat": "Invalid phone number format",
+      "openwaServerDelivery": "This number is connected by QR (OpenWA). Its broadcasts are sent from the server with pacing; start one from the broadcast wizard or resume it from the broadcast page."
     },
     "whatsappConfig": {
       "fetchFailed": "Failed to fetch configuration",

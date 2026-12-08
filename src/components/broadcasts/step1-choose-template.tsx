@@ -14,13 +14,15 @@ const categoryColors: Record<string, string> = {
 };
 
 interface Step1Props {
+  /** OpenWA (QR) account: templates are saved texts, no Meta template. */
+  openwa?: boolean;
   selectedTemplate: MessageTemplate | null;
   onSelect: (template: MessageTemplate) => void;
   onNext: () => void;
   onBack: () => void;
 }
 
-export function Step1ChooseTemplate({ selectedTemplate, onSelect, onNext, onBack }: Step1Props) {
+export function Step1ChooseTemplate({ openwa = false, selectedTemplate, onSelect, onNext, onBack }: Step1Props) {
   const t = useTranslations('Broadcasts.wizard');
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -70,9 +72,11 @@ export function Step1ChooseTemplate({ selectedTemplate, onSelect, onNext, onBack
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-lg font-semibold text-foreground">{t('chooseTemplate.title')}</h2>
+        <h2 className="text-lg font-semibold text-foreground">
+          {t(openwa ? 'chooseTemplate.openwaTitle' : 'chooseTemplate.title')}
+        </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          {t('chooseTemplate.subtitle')}
+          {t(openwa ? 'chooseTemplate.openwaSubtitle' : 'chooseTemplate.subtitle')}
         </p>
       </div>
 

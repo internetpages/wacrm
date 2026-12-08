@@ -72,6 +72,11 @@ export const recipientStatusConfig: Record<RecipientStatus, StatusDisplay> = {
     label: "failed",
     classes: "bg-red-500/10 text-red-400 border-red-500/20",
   },
+  // OpenWA pacing cap (migration 062): waiting to be resubmitted.
+  deferred: {
+    label: "deferred",
+    classes: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20",
+  },
 };
 
 /**
@@ -100,6 +105,7 @@ export const RECIPIENT_STATUSES: readonly RecipientStatus[] = [
   "read",
   "replied",
   "failed",
+  "deferred",
 ];
 
 const RECIPIENT_SUCCESS_LADDER: readonly RecipientStatus[] = [
@@ -123,6 +129,9 @@ export function isValidRecipientTransition(
   current: RecipientStatus,
   incoming: RecipientStatus
 ): boolean {
+  // 'deferred' (OpenWA pacing) is set and cleared only by the OpenWA
+  // broadcast cron, never by a status webhook or a reply.
+  if (current === "deferred" || incoming === "deferred") return false;
   if (incoming === "failed") {
     return RECIPIENT_STATUSES_THAT_CAN_FAIL.includes(current);
   }

@@ -68,6 +68,15 @@ describe("recipient status transitions", () => {
     expect(isValidRecipientTransition("failed", "delivered")).toBe(false);
   });
 
+  it("never moves a recipient into or out of deferred (OpenWA cron only)", () => {
+    expect(isValidRecipientTransition("deferred", "sent")).toBe(false);
+    expect(isValidRecipientTransition("deferred", "failed")).toBe(false);
+    expect(isValidRecipientTransition("deferred", "replied")).toBe(false);
+    expect(isValidRecipientTransition("pending", "deferred")).toBe(false);
+    expect(allowedPredecessors("deferred")).toEqual([]);
+    expect(allowedPredecessors("replied")).not.toContain("deferred");
+  });
+
   it("derives each status's allowed predecessors from the same rules", () => {
     expect(allowedPredecessors("sent")).toEqual(["pending"]);
     expect(allowedPredecessors("delivered")).toEqual(["pending", "sent"]);

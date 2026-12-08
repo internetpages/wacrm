@@ -18,7 +18,7 @@ import {
   type DeliveryLeaseResult,
 } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { fetchAllInChunks, fetchAllPages } from '@/lib/supabase/paged-query';
-import { BroadcastRecipient, Contact, MessageTemplate } from '@/types';
+import { BroadcastRecipient, Contact, MessageTemplate, type WhatsAppChannel } from '@/types';
 import { getT } from '@/lib/i18n/translate';
 
 export type {
@@ -51,13 +51,45 @@ interface BroadcastPayload {
    * falls back to the template's stored URL only when this is empty.
    */
   headerMediaUrl?: string;
+  /**
+   * The account's transport. On 'openwa' the server submits the whole
+   * broadcast to OpenWA's paced bulk send once; this tab's per-batch send
+   * loop is not used. Absent means Meta.
+   */
+  channel?: WhatsAppChannel;
 }
 
-export type BroadcastSendInterruption = 'lease_lost' | 'lease_error';
+export type BroadcastSendInterruption =
+  | 'lease_lost'
+  | 'lease_error'
+  /** OpenWA: the broadcast and its recipients were saved, but the server
+   *  hand-off failed; the broadcast page's Resume retries it. */
+  | 'openwa_start_failed';
 
 export interface BroadcastSendOutcome {
   broadcastId: string;
   interruption: BroadcastSendInterruption | null;
+  /** Set with 'openwa_start_failed': the server's reason. */
+  error?: string;
+}
+
+/**
+ * Hand a saved OpenWA broadcast to the server, which submits its pending
+ * recipients to OpenWA's paced bulk send (the resume route; on an OpenWA
+ * account it never touches Meta). Throws with the server's message.
+ */
+export async function startOpenwaBroadcast(
+  broadcastId: string,
+  fallbackError: string,
+): Promise<void> {
+  const res = await fetch(`/api/whatsapp/broadcast/${encodeURIComponent(broadcastId)}/resume`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope: 'pending' }),
+  });
+  if (res.ok) return;
+  const data = (await res.json().catch(() => ({}))) as { error?: unknown };
+  throw new Error(typeof data.error === 'string' && data.error ? data.error : fallbackError);
 }
 
 interface UseBroadcastSendingReturn {
@@ -420,6 +452,22 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             }),
           );
         }
+      }
+
+      // ── OpenWA: the server sends, paced; no browser send loop ─────
+      if (payload.channel === 'openwa') {
+        setProgress(60);
+        try {
+          await startOpenwaBroadcast(broadcast.id, t('apiRequestFailed'));
+        } catch (err) {
+          return {
+            broadcastId: broadcast.id,
+            interruption: 'openwa_start_failed',
+            error: err instanceof Error ? err.message : t('unknownError'),
+          };
+        }
+        setProgress(100);
+        return { broadcastId: broadcast.id, interruption: null };
       }
 
       // ── Step 4: Fetch recipients back (joined contact) ────────────

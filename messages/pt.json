@@ -910,6 +910,7 @@
       "delivered": "Entregue",
       "read": "Lida",
       "replied": "Respondida",
+      "deferred": "Adiado",
       "unknown": "Desconhecido"
     },
     "detail": {
@@ -963,6 +964,7 @@
       "unknownContact": "Desconhecido"
     },
     "new": {
+      "toastOpenwaStartFailed": "The broadcast was saved but could not be started: {error}. Open it and select Resume sending.",
       "title": "Novo disparo",
       "subtitle": "Crie e envie uma mensagem em massa para seus contatos.",
       "steps": {
@@ -985,6 +987,8 @@
       "back": "Voltar",
       "cancel": "Cancelar",
       "chooseTemplate": {
+        "openwaTitle": "Choose a Saved Message",
+        "openwaSubtitle": "This number is connected by QR (OpenWA): the broadcast sends the text of a saved template as a plain message. No Meta template or approval is needed.",
         "title": "Escolha um modelo",
         "subtitle": "Selecione um modelo de mensagem aprovado para o seu disparo.",
         "noTemplates": "Nenhum modelo disponível.",
@@ -1068,6 +1072,8 @@
         "sampleCompany": "Empresa Exemplo Ltda."
       },
       "scheduleSend": {
+        "openwaWarning": "Send only to people who expect to hear from you.",
+        "openwaPacing": "Messages go out from the server about 20 seconds apart. Recipients over the number's daily sending limit are sent the next day.",
         "title": "Revisar e enviar",
         "subtitle": "Dê um nome ao seu disparo e confirme o envio.",
         "broadcastName": "Nome do disparo",
@@ -2976,7 +2982,8 @@
       "recipientsRequired": "Informe `recipients` (preferencial) ou `phone_numbers` — deve ser uma lista não vazia",
       "templateNameRequired": "O nome do modelo é obrigatório",
       "templateMalformed": "O registro local do modelo está corrompido — use \"Sincronizar da Meta\" em Configurações para corrigi-lo antes de disparar.",
-      "invalidPhoneFormat": "Formato de número de telefone inválido"
+      "invalidPhoneFormat": "Formato de número de telefone inválido",
+      "openwaServerDelivery": "This number is connected by QR (OpenWA). Its broadcasts are sent from the server with pacing; start one from the broadcast wizard or resume it from the broadcast page."
     },
     "whatsappConfig": {
       "fetchFailed": "Falha ao buscar a configuração",

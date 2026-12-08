@@ -199,6 +199,31 @@ BEGIN
     RAISE EXCEPTION 'OpenWA service-only tables must have RLS enabled and no policies — migration 061';
   END IF;
 
+  -- 062 (paced OpenWA broadcasts). The batch columns are guarded with
+  -- IF NOT EXISTS, and the status CHECK is dropped and re-added, so a
+  -- typo'd constraint name would leave 'deferred' rejected.
+  IF (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'broadcast_recipients'
+      AND column_name IN ('openwa_batch_id', 'openwa_attempt', 'openwa_chat_id',
+                          'openwa_text', 'openwa_submitted_at', 'openwa_deferred_at')
+  ) <> 6 THEN
+    RAISE EXCEPTION 'broadcast_recipients OpenWA columns are missing — migration 062 did not apply';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'broadcast_recipients_status_check'
+      AND conrelid = 'public.broadcast_recipients'::regclass
+      AND pg_get_constraintdef(oid) LIKE '%deferred%'
+  ) THEN
+    RAISE EXCEPTION 'broadcast_recipients_status_check does not allow deferred — migration 062 did not apply';
+  END IF;
+  IF to_regclass('public.idx_broadcast_recipients_openwa_open') IS NULL
+     OR to_regclass('public.idx_broadcast_recipients_openwa_deferred') IS NULL
+     OR to_regclass('public.idx_broadcast_recipients_openwa_echo') IS NULL THEN
+    RAISE EXCEPTION 'broadcast_recipients OpenWA indexes are missing — migration 062 did not apply';
+  END IF;
+
   RAISE NOTICE 'schema verification passed';
 END
 $$;

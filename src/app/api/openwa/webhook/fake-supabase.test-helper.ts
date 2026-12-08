@@ -35,13 +35,16 @@ export function createFakeSupabase(tables: FakeTables) {
     let patch: Row = {}
     let written: Row[] = []
     let limit: number | null = null
+    let offset = 0
+    let count = false
+    let head = false
 
     const withId = (r: Row): Row => {
       idCounter += 1
       return { id: `${table}-${idCounter}`, ...r }
     }
 
-    const execute = (): { data: Row[] | null; error: null } => {
+    const execute = (): { data: Row[] | null; error: null; count?: number } => {
       const rows = tables[table]
       if (op === 'insert' || op === 'upsert') return { data: written.map((r) => ({ ...r })), error: null }
       const matched = rows.filter((r) => filters.every((f) => f(r)))
@@ -53,12 +56,33 @@ export function createFakeSupabase(tables: FakeTables) {
         tables[table] = rows.filter((r) => !matched.includes(r))
         return { data: null, error: null }
       }
-      const limited = limit === null ? matched : matched.slice(0, limit)
-      return { data: limited.map((r) => ({ ...r })), error: null }
+      const paged = matched.slice(offset)
+      const limited = limit === null ? paged : paged.slice(0, limit)
+      return {
+        data: head ? null : limited.map((r) => ({ ...r })),
+        error: null,
+        ...(count ? { count: matched.length } : {}),
+      }
     }
 
     const builder: Record<string, unknown> = {
-      select: () => builder,
+      // `{ count: 'exact', head: true }` returns the match count (and no rows with head).
+      select: (_columns?: string, options?: { count?: string; head?: boolean }) => {
+        if (options?.count) count = true
+        if (options?.head) head = true
+        return builder
+      },
+      // Only `.not(column, 'is', null)` is modelled.
+      not: (column: string, operator: string, value: unknown) => {
+        if (operator !== 'is') throw new Error(`fake supabase: unsupported not(${operator})`)
+        filters.push((r) => (readColumn(r, column) ?? null) !== value)
+        return builder
+      },
+      range: (from: number, to: number) => {
+        offset = from
+        limit = to - from + 1
+        return builder
+      },
       eq: (column: string, value: unknown) => {
         filters.push((r) => readColumn(r, column) === value)
         return builder
