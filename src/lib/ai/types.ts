@@ -6,7 +6,31 @@
 // whether the account is on OpenAI or Anthropic.
 // ============================================================
 
-export type AiProvider = 'openai' | 'anthropic' | 'openai_compatible'
+export const AI_PROVIDERS = [
+  'openai',
+  'anthropic',
+  'deepseek',
+  'gemini',
+  'openai_compatible',
+] as const
+
+export type AiProvider = (typeof AI_PROVIDERS)[number]
+
+/** Providers that can embed the knowledge base. Independent of the chat
+ *  provider: a DeepSeek or Anthropic account can still embed with an
+ *  OpenAI or Gemini key. */
+export const EMBEDDINGS_PROVIDERS = ['openai', 'gemini'] as const
+
+export type EmbeddingsProvider = (typeof EMBEDDINGS_PROVIDERS)[number]
+
+export function isEmbeddingsProvider(value: unknown): value is EmbeddingsProvider {
+  return typeof value === 'string' && (EMBEDDINGS_PROVIDERS as readonly string[]).includes(value)
+}
+
+/** Narrow untrusted input (a request body field) to a known provider. */
+export function isAiProvider(value: unknown): value is AiProvider {
+  return typeof value === 'string' && (AI_PROVIDERS as readonly string[]).includes(value)
+}
 
 /**
  * Account AI setup, decrypted and ready to use. Produced by
@@ -31,6 +55,8 @@ export interface AiConfig {
    *  knowledge base is embedded and semantic retrieval turns on; when
    *  null, retrieval falls back to lexical full-text search. */
   embeddingsApiKey: string | null
+  /** Which API `embeddingsApiKey` belongs to (OpenAI or Gemini). */
+  embeddingsProvider: EmbeddingsProvider
 }
 
 /** A single conversation turn in the shape both providers accept. */

@@ -1,7 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { AiConfig } from './types'
+import type { EmbeddingsProvider } from './types'
 import { chunkText } from './chunk'
-import { embedTexts, toVectorLiteral } from './embeddings'
+import { EMBEDDING_MODEL_ID, embedTexts, toVectorLiteral } from './embeddings'
+
+/** The embeddings credentials ingest/retrieval need. `embeddingsProvider`
+ *  defaults to OpenAI (the only provider before migration 065). */
+export interface KnowledgeEmbeddingsConfig {
+  embeddingsApiKey: string | null
+  embeddingsProvider?: EmbeddingsProvider
+}
 
 // ============================================================
 // Knowledge base: ingest (chunk + optionally embed) and hybrid
@@ -29,11 +36,12 @@ interface MatchRow {
 export async function ingestDocument(
   db: SupabaseClient,
   accountId: string,
-  config: Pick<AiConfig, 'embeddingsApiKey'>,
+  config: KnowledgeEmbeddingsConfig,
   documentId: string,
   content: string,
 ): Promise<IngestResult> {
   const chunks = chunkText(content)
+  const provider = config.embeddingsProvider ?? 'openai'
 
   // Embed if a key is set, but DON'T let an embedding failure stop the
   // chunks from being stored: a failed embed must still leave the
@@ -42,7 +50,10 @@ export async function ingestDocument(
   let embedError: unknown = null
   if (config.embeddingsApiKey && chunks.length > 0) {
     try {
-      embeddings = await embedTexts(config.embeddingsApiKey, chunks)
+      embeddings = await embedTexts(config.embeddingsApiKey, chunks, {
+        provider,
+        purpose: 'document',
+      })
     } catch (err) {
       embedError = err
     }
@@ -61,6 +72,9 @@ export async function ingestDocument(
       chunk_index: i,
       content,
       embedding: embeddings ? toVectorLiteral(embeddings[i]) : null,
+      // Which vector space this embedding lives in; semantic search
+      // only compares vectors with the query's model.
+      embedding_model: embeddings ? EMBEDDING_MODEL_ID[provider] : null,
     }))
     const { error: insErr } = await db.from('ai_knowledge_chunks').insert(rows)
     if (insErr) throw insErr
@@ -90,7 +104,7 @@ export async function ingestDocument(
 export async function retrieveKnowledge(
   db: SupabaseClient,
   accountId: string,
-  config: Pick<AiConfig, 'embeddingsApiKey'>,
+  config: KnowledgeEmbeddingsConfig,
   queryText: string,
   k = 5,
 ): Promise<string[]> {
@@ -116,12 +130,19 @@ export async function retrieveKnowledge(
   // Semantic path.
   if (config.embeddingsApiKey) {
     try {
-      const [queryEmbedding] = await embedTexts(config.embeddingsApiKey, [query])
+      const provider = config.embeddingsProvider ?? 'openai'
+      const [queryEmbedding] = await embedTexts(config.embeddingsApiKey, [query], {
+        provider,
+        purpose: 'query',
+      })
       if (queryEmbedding) {
+        // Chunks embedded by another model (e.g. before a provider
+        // switch, until Reindex runs) are skipped, not mis-compared.
         const { data, error } = await db.rpc('match_ai_knowledge_semantic', {
           p_account_id: accountId,
           p_query_embedding: toVectorLiteral(queryEmbedding),
           p_match_count: k,
+          p_embedding_model: EMBEDDING_MODEL_ID[provider],
         })
         if (!error && Array.isArray(data)) {
           for (const row of data as MatchRow[]) picked.set(row.id, row.content)

@@ -89,10 +89,78 @@ interface OpenAiCompatibleResponse {
   }
 }
 
+/**
+ * Build the JSON body for an OpenAI-style `/chat/completions` request:
+ * system prompt first, then the merged transcript. `extra` adds
+ * provider-specific fields (e.g. DeepSeek's `thinking` switch).
+ */
+export function buildChatCompletionsBody(
+  args: Pick<ProviderArgs, 'model' | 'systemPrompt' | 'messages'>,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    model: args.model,
+    messages: [{ role: 'system', content: args.systemPrompt }, ...mergeConsecutive(args.messages)],
+    max_tokens: MAX_OUTPUT_TOKENS,
+    ...extra,
+  }
+}
+
+/**
+ * POST a Chat Completions request to an already-vetted endpoint and
+ * parse the reply. Shared by the configurable OpenAI-compatible
+ * provider and fixed-endpoint providers with an OpenAI-style API
+ * (DeepSeek). `label` names the provider in error messages.
+ */
+export async function postChatCompletions(opts: {
+  endpoint: string
+  label: string
+  apiKey: string
+  timeoutMs: number
+  body: Record<string, unknown>
+}): Promise<ProviderResult> {
+  const { endpoint, label, apiKey, timeoutMs, body } = opts
+
+  let res: Response
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (err) {
+    throw toNetworkError(err)
+  }
+
+  if (!res.ok) throw await providerHttpError(label, res)
+
+  const data = (await res.json().catch(() => null)) as OpenAiCompatibleResponse | null
+  const text = data?.choices?.[0]?.message?.content
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    throw new AiError(t('ai.emptyResponse', { provider: label }), {
+      code: 'empty_response',
+    })
+  }
+
+  return {
+    text,
+    usage: normalizeUsage({
+      prompt: data?.usage?.prompt_tokens,
+      completion: data?.usage?.completion_tokens,
+      total: data?.usage?.total_tokens,
+    }),
+  }
+}
+
 export async function generateOpenAiCompatible(
   args: ProviderArgs,
 ): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs, baseUrl } = args
+  const { apiKey, timeoutMs, baseUrl } = args
   const endpoint = normalizeOpenAiCompatibleBaseUrl(baseUrl ?? '')
 
   let deliverable = false
@@ -111,42 +179,11 @@ export async function generateOpenAiCompatible(
     })
   }
 
-  let res: Response
-  try {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'system', content: systemPrompt }, ...mergeConsecutive(messages)],
-        max_tokens: MAX_OUTPUT_TOKENS,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-  } catch (err) {
-    throw toNetworkError(err)
-  }
-
-  if (!res.ok) throw await providerHttpError('OpenAI-compatible provider', res)
-
-  const data = (await res.json().catch(() => null)) as OpenAiCompatibleResponse | null
-  const text = data?.choices?.[0]?.message?.content
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    throw new AiError(t('ai.emptyResponse', { provider: 'OpenAI-compatible provider' }), {
-      code: 'empty_response',
-    })
-  }
-
-  return {
-    text,
-    usage: normalizeUsage({
-      prompt: data?.usage?.prompt_tokens,
-      completion: data?.usage?.completion_tokens,
-      total: data?.usage?.total_tokens,
-    }),
-  }
+  return postChatCompletions({
+    endpoint,
+    label: 'OpenAI-compatible provider',
+    apiKey,
+    timeoutMs,
+    body: buildChatCompletionsBody(args),
+  })
 }

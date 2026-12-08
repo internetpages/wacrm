@@ -64,7 +64,10 @@ export async function providerHttpError(
 ): Promise<AiError> {
   let detail = ''
   try {
-    const body = (await res.json()) as { error?: { message?: string } | string }
+    type ErrorBody = { error?: { message?: string } | string }
+    const raw = (await res.json()) as ErrorBody | ErrorBody[]
+    // Gemini's OpenAI-compatible endpoint wraps the error in an array.
+    const body = Array.isArray(raw) ? raw[0] : raw
     detail =
       typeof body?.error === 'string'
         ? body.error
@@ -74,8 +77,10 @@ export async function providerHttpError(
   }
 
   const { status } = res
+  // Gemini reports a bad key as 400 INVALID_ARGUMENT, not 401.
+  const badKeyAs400 = status === 400 && /api[ _-]?key/i.test(detail)
   const code =
-    status === 401 || status === 403
+    status === 401 || status === 403 || badKeyAs400
       ? 'invalid_key'
       : status === 429
         ? 'rate_limited'

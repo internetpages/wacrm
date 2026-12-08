@@ -236,6 +236,18 @@ BEGIN
     RAISE EXCEPTION 'claim_openwa_send_slot must be service-role only — migration 062';
   END IF;
 
+  -- 063 (explicit Data API grants). Newer Supabase stacks no longer
+  -- grant the API roles anything on new public tables, so without 063
+  -- every migration applies and the app still cannot read a row.
+  IF NOT has_table_privilege('authenticated', 'public.profiles', 'SELECT')
+     OR NOT has_table_privilege('service_role', 'public.accounts', 'SELECT') THEN
+    RAISE EXCEPTION 'API roles lack table grants — migration 063 did not apply';
+  END IF;
+  IF has_column_privilege('authenticated', 'public.notifications', 'title', 'UPDATE')
+     OR has_table_privilege('authenticated', 'public.pending_message_statuses', 'SELECT') THEN
+    RAISE EXCEPTION 'the 027/054 table restrictions were lost — migration 063';
+  END IF;
+
   RAISE NOTICE 'schema verification passed';
 END
 $$;

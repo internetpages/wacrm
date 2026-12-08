@@ -442,3 +442,36 @@ describe('applyReaction', () => {
     warn.mockRestore()
   })
 })
+
+describe('processInbound: AI auto-reply dispatch', () => {
+  it('dispatches a text inbound as text', async () => {
+    await processInbound(inbound(), CTX)
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledWith(
+      expect.objectContaining({ inboundKind: 'text', inboundMessageId: 'ext-1' }),
+    )
+  })
+
+  it('dispatches a voice note so the bot can ask the customer to type', async () => {
+    await processInbound(
+      inbound({
+        messageType: 'audio',
+        content: { ...TEXT, contentText: null, mediaType: 'audio/ogg' },
+      }),
+      CTX,
+    )
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledWith(
+      expect.objectContaining({ inboundKind: 'voice' }),
+    )
+  })
+
+  it('does not dispatch an image with no caption', async () => {
+    await processInbound(
+      inbound({
+        messageType: 'image',
+        content: { ...TEXT, contentText: null, mediaType: 'image/jpeg' },
+      }),
+      CTX,
+    )
+    expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
+  })
+})

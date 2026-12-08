@@ -13,6 +13,11 @@ import type { AiProvider } from './types'
 export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   openai: 'gpt-5.4-mini',
   anthropic: 'claude-haiku-4-5-20251001',
+  // DeepSeek retired `deepseek-chat` / `deepseek-reasoner` on 2026-07-24;
+  // `deepseek-flash` (V4.1 Flash) is the current cheap general model.
+  deepseek: 'deepseek-flash',
+  // Google's recommended cheap stable model for new projects (Dec 2026).
+  gemini: 'gemini-3.5-flash-lite',
   openai_compatible: 'model-id',
 }
 
@@ -22,6 +27,12 @@ export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
  * stripped by `generateReply`.
  */
 export const HANDOFF_SENTINEL = '[[HANDOFF]]'
+
+/** Fixed auto-reply to a voice note: the bot only reads text, so it asks
+ *  the customer to type instead of going silent. Sent without an LLM
+ *  call, but under the same gates and reply cap as a generated reply. */
+export const VOICE_NOTE_REPLY =
+  "Sorry, I can't listen to voice notes. Could you type your question instead?"
 
 /** Cap on generated reply length — keeps WhatsApp replies short and
  *  bounds token spend on the caller's own key. */

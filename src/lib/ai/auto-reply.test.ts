@@ -87,6 +87,7 @@ vi.mock('./admin-client', () => ({
 }))
 
 import { dispatchInboundToAiReply } from './auto-reply'
+import { VOICE_NOTE_REPLY } from './defaults'
 
 const ARGS = {
   accountId: 'acct-1',
@@ -108,6 +109,7 @@ function aiConfig(overrides: Partial<AiConfig> = {}): AiConfig {
     autoReplyMaxPerConversation: 3,
     handoffAgentId: null,
     embeddingsApiKey: null,
+    embeddingsProvider: 'openai',
     ...overrides,
   }
 }
@@ -346,5 +348,64 @@ describe('dispatchInboundToAiReply — handoff', () => {
     expect(pause?.isNull).toEqual([])
     expect(assign?.payload).toEqual({ assigned_agent_id: 'agent-7' })
     expect(assign?.isNull).toEqual(['assigned_agent_id'])
+  })
+})
+
+describe('dispatchInboundToAiReply — voice note', () => {
+  const VOICE = { ...ARGS, inboundKind: 'voice' as const }
+
+  it('asks the customer to type, without calling the LLM', async () => {
+    await dispatchInboundToAiReply(VOICE)
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.buildConversationContext).not.toHaveBeenCalled()
+    expect(h.state.rpcCalls).toEqual([
+      {
+        name: 'claim_ai_reply_slot',
+        args: { conversation_id: 'conv-1', max_replies: 3 },
+      },
+    ])
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: 'conv-1',
+        text: VOICE_NOTE_REPLY,
+        aiGenerated: true,
+      }),
+    )
+  })
+
+  it('replies even when the thread has no text yet', async () => {
+    h.buildConversationContext.mockResolvedValue([])
+    await dispatchInboundToAiReply(VOICE)
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips when a human agent is assigned', async () => {
+    h.state.conv = { ...h.state.conv, assigned_agent_id: 'agent-1' }
+    await dispatchInboundToAiReply(VOICE)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('skips when auto-reply was disabled on this conversation', async () => {
+    h.state.conv = { ...h.state.conv, ai_autoreply_disabled: true }
+    await dispatchInboundToAiReply(VOICE)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('skips when the per-conversation cap is reached', async () => {
+    h.state.conv = { ...h.state.conv, ai_reply_count: 3 }
+    await dispatchInboundToAiReply(VOICE)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('does not send when the slot claim is refused', async () => {
+    h.state.claim = false
+    await dispatchInboundToAiReply(VOICE)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('leaves the reply to the newer run when another inbound arrived', async () => {
+    h.state.latestInbound = [{ message_id: 'wamid.newer' }]
+    await dispatchInboundToAiReply(VOICE)
+    expect(h.engineSendText).not.toHaveBeenCalled()
   })
 })

@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({ embedTexts: vi.fn() }))
 vi.mock('./embeddings', () => ({
   embedTexts: h.embedTexts,
   toVectorLiteral: (v: number[]) => `[${v.join(',')}]`,
+  EMBEDDING_MODEL_ID: { openai: 'openai:model-o', gemini: 'gemini:model-g' },
 }))
 
 import { retrieveKnowledge, ingestDocument } from './knowledge'
@@ -14,6 +15,7 @@ interface FakeState {
   fts: { id: string; content: string }[]
   chunkCount: number
   rpcCalls: string[]
+  rpcArgs: Record<string, unknown>[]
   inserted: Record<string, unknown>[] | null
   deletedIds: string[] | null
   existingChunkIds: string[]
@@ -27,6 +29,7 @@ function makeDb() {
     fts: [],
     chunkCount: 5, // account has a non-empty KB by default
     rpcCalls: [],
+    rpcArgs: [],
     inserted: null,
     deletedIds: null,
     existingChunkIds: ['old-1', 'old-2'],
@@ -34,8 +37,9 @@ function makeDb() {
     insertError: null,
   }
   const db = {
-    rpc: (name: string) => {
+    rpc: (name: string, args: Record<string, unknown>) => {
       state.rpcCalls.push(name)
+      state.rpcArgs.push(args)
       if (name === 'match_ai_knowledge_semantic')
         return Promise.resolve({ data: state.semantic, error: null })
       if (name === 'match_ai_knowledge_fts')
@@ -116,6 +120,30 @@ describe('retrieveKnowledge', () => {
     expect(h.embedTexts).toHaveBeenCalledTimes(1)
     // Enough semantic hits → no FTS top-up.
     expect(state.rpcCalls).toEqual(['match_ai_knowledge_semantic'])
+    // Defaults to OpenAI: embeds as a query and matches only OpenAI vectors.
+    expect(h.embedTexts).toHaveBeenCalledWith('sk-x', ['q'], { provider: 'openai', purpose: 'query' })
+    expect(state.rpcArgs[0]).toMatchObject({ p_embedding_model: 'openai:model-o' })
+  })
+
+  it('embeds the query with Gemini and matches only Gemini vectors', async () => {
+    const { db, state } = makeDb()
+    state.semantic = [{ id: 'g1', content: 'G1' }]
+    state.fts = []
+    await retrieveKnowledge(
+      db,
+      'acct',
+      { embeddingsApiKey: 'gm-key', embeddingsProvider: 'gemini' },
+      'opening hours',
+      1,
+    )
+    expect(h.embedTexts).toHaveBeenCalledWith('gm-key', ['opening hours'], {
+      provider: 'gemini',
+      purpose: 'query',
+    })
+    expect(state.rpcArgs[0]).toMatchObject({
+      p_account_id: 'acct',
+      p_embedding_model: 'gemini:model-g',
+    })
   })
 
   it('tops up with FTS and dedupes when semantic is short', async () => {
@@ -147,6 +175,27 @@ describe('ingestDocument', () => {
     expect(state.inserted).toHaveLength(1)
     expect(state.inserted![0].embedding).toBe('[0,0]') // literal from mocked embed
     expect(state.inserted![0].account_id).toBe('acct')
+    expect(state.inserted![0].embedding_model).toBe('openai:model-o')
+    expect(h.embedTexts).toHaveBeenCalledWith('sk-x', ['hello world'], {
+      provider: 'openai',
+      purpose: 'document',
+    })
+  })
+
+  it('tags Gemini-embedded chunks with the Gemini model', async () => {
+    const { db, state } = makeDb()
+    await ingestDocument(
+      db,
+      'acct',
+      { embeddingsApiKey: 'gm-key', embeddingsProvider: 'gemini' },
+      'doc-1',
+      'hello world',
+    )
+    expect(h.embedTexts).toHaveBeenCalledWith('gm-key', ['hello world'], {
+      provider: 'gemini',
+      purpose: 'document',
+    })
+    expect(state.inserted![0].embedding_model).toBe('gemini:model-g')
   })
 
   it('stores chunks without embeddings when there is no key', async () => {
@@ -154,6 +203,7 @@ describe('ingestDocument', () => {
     await ingestDocument(db, 'acct', { embeddingsApiKey: null }, 'doc-1', 'hello world')
     expect(h.embedTexts).not.toHaveBeenCalled()
     expect(state.inserted![0].embedding).toBeNull()
+    expect(state.inserted![0].embedding_model).toBeNull()
   })
 
   it('deletes existing chunks and inserts nothing for empty content', async () => {

@@ -27,7 +27,7 @@ import {
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
-import type { AiProvider } from '@/lib/ai/types';
+import type { AiProvider, EmbeddingsProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import { useTranslations } from 'next-intl';
@@ -42,11 +42,15 @@ const HANDOFF_QUEUE = '__queue__';
 const PROVIDER_LABEL: Record<Exclude<AiProvider, 'openai_compatible'>, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic (Claude)',
+  deepseek: 'DeepSeek',
+  gemini: 'Google Gemini',
 };
 
 const KEY_PLACEHOLDER: Record<AiProvider, string> = {
   openai: 'sk-...',
   anthropic: 'sk-ant-...',
+  deepseek: 'sk-...',
+  gemini: 'AIza...',
   openai_compatible: 'your-api-key',
 };
 
@@ -71,6 +75,10 @@ export function AiConfig() {
   const [embeddingsKey, setEmbeddingsKey] = useState('');
   const [embeddingsKeyEdited, setEmbeddingsKeyEdited] = useState(false);
   const [hasStoredEmbeddingsKey, setHasStoredEmbeddingsKey] = useState(false);
+  const [embeddingsProvider, setEmbeddingsProvider] = useState<EmbeddingsProvider>('openai');
+  // The provider as last saved — a switch away from it needs re-indexing.
+  const [savedEmbeddingsProvider, setSavedEmbeddingsProvider] =
+    useState<EmbeddingsProvider>('openai');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [isActive, setIsActive] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
@@ -110,6 +118,10 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(Boolean(data.has_embeddings_key));
         setEmbeddingsKey(data.has_embeddings_key ? MASKED_KEY : '');
         setEmbeddingsKeyEdited(false);
+        const storedEmbeddingsProvider: EmbeddingsProvider =
+          data.embeddings_provider === 'gemini' ? 'gemini' : 'openai';
+        setEmbeddingsProvider(storedEmbeddingsProvider);
+        setSavedEmbeddingsProvider(storedEmbeddingsProvider);
       }
     } catch {
       toast.error(t('loadFailed'));
@@ -133,11 +145,20 @@ export function AiConfig() {
   const handleProviderChange = (next: AiProvider) => {
     setProvider(next);
     const isDefaultModel =
-      model === AI_PROVIDER_DEFAULT_MODEL.openai ||
-      model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
-      model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
-      model.trim() === '';
+      Object.values(AI_PROVIDER_DEFAULT_MODEL).includes(model) || model.trim() === '';
     if (isDefaultModel) setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
+  };
+
+  // A stored embeddings key belongs to one provider, so switching
+  // provider empties the field: the admin enters the other provider's
+  // key, or saves it empty to turn semantic search off.
+  const handleEmbeddingsProviderChange = (next: EmbeddingsProvider) => {
+    if (next === embeddingsProvider) return;
+    setEmbeddingsProvider(next);
+    if (hasStoredEmbeddingsKey || embeddingsKeyEdited) {
+      setEmbeddingsKey('');
+      setEmbeddingsKeyEdited(true);
+    }
   };
 
   const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
@@ -152,6 +173,7 @@ export function AiConfig() {
     base_url: provider === 'openai_compatible' ? baseUrl.trim() : null,
     api_key: keyPayload(),
     embeddings_api_key: embeddingsKeyPayload(),
+    embeddings_provider: embeddingsProvider,
     system_prompt: systemPrompt.trim() || null,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
@@ -206,6 +228,12 @@ export function AiConfig() {
       if (res.ok) {
         invalidateAiAccountStatus();
         toast.success(t('saveSuccess'));
+        // Vectors from the previous embeddings model no longer match
+        // queries; prompt for a Reindex when a new key was saved for the
+        // other provider.
+        if (embeddingsProvider !== savedEmbeddingsProvider && embeddingsKey.trim()) {
+          toast.info(t('embeddingsProviderChangedReindex'));
+        }
         await fetchConfig();
       } else {
         toast.error(data.error ?? t('saveFailed'));
@@ -232,6 +260,8 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(false);
         setEmbeddingsKey('');
         setEmbeddingsKeyEdited(false);
+        setEmbeddingsProvider('openai');
+        setSavedEmbeddingsProvider('openai');
         setIsActive(false);
         setAutoReplyEnabled(false);
         setSystemPrompt('');
@@ -291,13 +321,20 @@ export function AiConfig() {
                   disabled={disabled}
                 >
                   <SelectTrigger>
-                    <SelectValue />
+                    {/* Base UI shows the raw value unless given a label. */}
+                    <SelectValue>
+                      {(v: AiProvider) =>
+                        v === 'openai_compatible' ? t('providerOpenAiCompatible') : PROVIDER_LABEL[v]
+                      }
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="openai">{PROVIDER_LABEL.openai}</SelectItem>
                     <SelectItem value="anthropic">
                       {PROVIDER_LABEL.anthropic}
                     </SelectItem>
+                    <SelectItem value="deepseek">{PROVIDER_LABEL.deepseek}</SelectItem>
+                    <SelectItem value="gemini">{PROVIDER_LABEL.gemini}</SelectItem>
                     <SelectItem value="openai_compatible">
                       {t('providerOpenAiCompatible')}
                     </SelectItem>
@@ -389,29 +426,51 @@ export function AiConfig() {
                   {t('optionalSemanticSearch')}
                 </span>
               </Label>
-              <Input
-                id="ai-embeddings-key"
-                type="password"
-                value={embeddingsKey}
-                onChange={(e) => {
-                  setEmbeddingsKey(e.target.value);
-                  setEmbeddingsKeyEdited(true);
-                }}
-                onFocus={() => {
-                  if (!embeddingsKeyEdited && hasStoredEmbeddingsKey) {
-                    setEmbeddingsKey('');
+              <div className="flex gap-2">
+                <Select
+                  value={embeddingsProvider}
+                  onValueChange={(v) => handleEmbeddingsProviderChange(v as EmbeddingsProvider)}
+                  disabled={disabled}
+                >
+                  <SelectTrigger className="w-44" aria-label={t('embeddingsProvider')}>
+                    <SelectValue>{(v: EmbeddingsProvider) => PROVIDER_LABEL[v]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="openai">{PROVIDER_LABEL.openai}</SelectItem>
+                    <SelectItem value="gemini">{PROVIDER_LABEL.gemini}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  id="ai-embeddings-key"
+                  className="flex-1"
+                  type="password"
+                  value={embeddingsKey}
+                  onChange={(e) => {
+                    setEmbeddingsKey(e.target.value);
                     setEmbeddingsKeyEdited(true);
-                  }
-                }}
-                placeholder="sk-... (OpenAI)"
-                disabled={disabled}
-                autoComplete="off"
-              />
+                  }}
+                  onFocus={() => {
+                    if (!embeddingsKeyEdited && hasStoredEmbeddingsKey) {
+                      setEmbeddingsKey('');
+                      setEmbeddingsKeyEdited(true);
+                    }
+                  }}
+                  placeholder={KEY_PLACEHOLDER[embeddingsProvider]}
+                  disabled={disabled}
+                  autoComplete="off"
+                />
+              </div>
               <p className="text-xs text-muted-foreground">
-                {t('embeddingsHint', {
-                  sameKeyText: provider === 'openai' ? t('sameKeyText') : '',
+                {t(embeddingsProvider === 'gemini' ? 'embeddingsHintGemini' : 'embeddingsHint', {
+                  sameKeyText: provider === embeddingsProvider ? t('sameKeyText') : '',
                 })}
               </p>
+              {embeddingsProvider !== savedEmbeddingsProvider && hasStoredEmbeddingsKey && (
+                <p className="text-xs text-muted-foreground">{t('embeddingsProviderSwitchHint')}</p>
+              )}
+              {provider === 'deepseek' && (
+                <p className="text-xs text-muted-foreground">{t('deepseekNoEmbeddings')}</p>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -504,7 +563,12 @@ export function AiConfig() {
                 disabled={disabled || !autoReplyEnabled}
               >
                 <SelectTrigger id="ai-handoff">
-                  <SelectValue />
+                  <SelectValue>
+                    {(v: string) => {
+                      const member = members.find((m) => m.user_id === v);
+                      return member ? memberLabel(member) : t('handoffQueue');
+                    }}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={HANDOFF_QUEUE}>

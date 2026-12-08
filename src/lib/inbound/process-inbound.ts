@@ -385,8 +385,14 @@ export async function processInbound(
   // flow runner did NOT consume (flows win over the LLM), and only when
   // the account has enabled it. Awaited inside `after()` (same reason as
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
-  // eligibility gates + try/catch and never throws.
-  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+  // eligibility gates + try/catch and never throws. A voice note (audio)
+  // has no text to answer; the bot replies asking the customer to type.
+  const isVoiceNote = contentType === 'audio'
+  if (
+    !contentConsumed &&
+    !interactiveReplyId &&
+    (inboundText.trim() || isVoiceNote)
+  ) {
     await dispatchInboundToAiReply({
       accountId,
       conversationId: conversation.id,
@@ -395,6 +401,7 @@ export async function processInbound(
       // Lets the bot show "typing…" (and mark the message read) while
       // the reply is generated.
       inboundMessageId: msg.externalId,
+      inboundKind: isVoiceNote && !inboundText.trim() ? 'voice' : 'text',
     })
   }
 

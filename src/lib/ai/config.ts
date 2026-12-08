@@ -1,9 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import type { AiConfig } from './types'
+import { isEmbeddingsProvider, type AiConfig, type AiProvider, type EmbeddingsProvider } from './types'
+
+/** Rows written before migration 065 have no provider: they are OpenAI. */
+function toEmbeddingsProvider(value: unknown): EmbeddingsProvider {
+  return isEmbeddingsProvider(value) ? value : 'openai'
+}
 
 interface AiConfigRow {
-  provider: 'openai' | 'anthropic' | 'openai_compatible'
+  provider: AiProvider
   model: string
   base_url: string | null
   api_key: string
@@ -13,10 +18,11 @@ interface AiConfigRow {
   auto_reply_max_per_conversation: number
   handoff_agent_id: string | null
   embeddings_api_key: string | null
+  embeddings_provider: string | null
 }
 
 const CONFIG_COLUMNS =
-  'provider, model, base_url, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key'
+  'provider, model, base_url, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key, embeddings_provider'
 
 /**
  * Load and decrypt the account's AI config for *use* (draft or
@@ -81,6 +87,7 @@ export async function loadAiConfig(
     autoReplyMaxPerConversation: row.auto_reply_max_per_conversation,
     handoffAgentId: row.handoff_agent_id,
     embeddingsApiKey,
+    embeddingsProvider: toEmbeddingsProvider(row.embeddings_provider),
   }
 }
 
@@ -90,27 +97,29 @@ export async function loadAiConfig(
  * semantic search works) whenever an embeddings key is present, even if
  * the assistant's master switch is currently off.
  *
- * Returns `{ key, corrupt }`: `key` is null when there's no key OR it
- * can't be decrypted; `corrupt` distinguishes those cases so callers can
- * warn ("a key is set but unusable") rather than silently indexing
- * lexical-only and reporting success.
+ * Returns `{ key, provider, corrupt }`: `key` is null when there's no
+ * key OR it can't be decrypted; `corrupt` distinguishes those cases so
+ * callers can warn ("a key is set but unusable") rather than silently
+ * indexing lexical-only and reporting success. `provider` says which
+ * embeddings API the key belongs to.
  */
 export async function loadEmbeddingsKey(
   db: SupabaseClient,
   accountId: string,
-): Promise<{ key: string | null; corrupt: boolean }> {
+): Promise<{ key: string | null; provider: EmbeddingsProvider; corrupt: boolean }> {
   const { data, error } = await db
     .from('ai_configs')
-    .select('embeddings_api_key')
+    .select('embeddings_api_key, embeddings_provider')
     .eq('account_id', accountId)
     .maybeSingle()
-  if (error || !data?.embeddings_api_key) return { key: null, corrupt: false }
+  const provider = toEmbeddingsProvider(data?.embeddings_provider)
+  if (error || !data?.embeddings_api_key) return { key: null, provider, corrupt: false }
   try {
-    return { key: decrypt(data.embeddings_api_key), corrupt: false }
+    return { key: decrypt(data.embeddings_api_key), provider, corrupt: false }
   } catch {
     console.error(
       `[ai config] embeddings key for account ${accountId} could not be decrypted — check ENCRYPTION_KEY.`,
     )
-    return { key: null, corrupt: true }
+    return { key: null, provider, corrupt: true }
   }
 }

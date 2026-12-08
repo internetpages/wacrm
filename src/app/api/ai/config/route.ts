@@ -8,7 +8,13 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { validateAiCredentials } from '@/lib/ai/validate'
 import { embedTexts } from '@/lib/ai/embeddings'
-import { AiError, type AiProvider } from '@/lib/ai/types'
+import {
+  AiError,
+  isAiProvider,
+  isEmbeddingsProvider,
+  type AiProvider,
+  type EmbeddingsProvider,
+} from '@/lib/ai/types'
 import { normalizeOpenAiCompatibleBaseUrl } from '@/lib/ai/providers/openai-compatible'
 import { canReuseStoredAiKey } from '@/lib/ai/stored-key'
 import { getT } from '@/lib/i18n/translate'
@@ -35,7 +41,7 @@ export async function GET() {
       // `api_key` is selected only to derive `has_key` — it is stripped
       // out below and never returned to the client.
       .select(
-        'provider, model, base_url, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key',
+        'provider, model, base_url, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key, embeddings_provider',
       )
       .eq('account_id', accountId)
       .maybeSingle()
@@ -82,10 +88,8 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== 'object') return bad(t('common.invalidRequestBody'))
 
-    const provider = body.provider as AiProvider
-    if (provider !== 'openai' && provider !== 'anthropic' && provider !== 'openai_compatible') {
-      return bad(t('ai.providerInvalid'))
-    }
+    if (!isAiProvider(body.provider)) return bad(t('ai.providerInvalid'))
+    const provider: AiProvider = body.provider
     const model = typeof body.model === 'string' ? body.model.trim() : ''
     if (!model) return bad(t('ai.modelRequired'))
 
@@ -133,12 +137,39 @@ export async function POST(request: Request) {
         : ''
     const clearEmbeddingsKey = body.embeddings_api_key === null
 
+    // Which API the embeddings key belongs to (OpenAI or Gemini). Absent
+    // → keep the stored provider.
+    const embeddingsProviderProvided =
+      'embeddings_provider' in body && body.embeddings_provider !== undefined
+    if (embeddingsProviderProvided && !isEmbeddingsProvider(body.embeddings_provider)) {
+      return bad(t('ai.embeddingsProviderInvalid'))
+    }
+
     // Reuse the stored key when the form didn't send a fresh one.
     const { data: existing } = await supabase
       .from('ai_configs')
-      .select('id, provider, model, base_url, api_key')
+      .select('id, provider, model, base_url, api_key, embeddings_api_key, embeddings_provider')
       .eq('account_id', accountId)
       .maybeSingle()
+
+    // Rows written before migration 065 have no provider: they are OpenAI.
+    const rawStoredProvider: unknown = existing?.embeddings_provider
+    const storedEmbeddingsProvider: EmbeddingsProvider = isEmbeddingsProvider(rawStoredProvider)
+      ? rawStoredProvider
+      : 'openai'
+    const embeddingsProvider: EmbeddingsProvider = embeddingsProviderProvided
+      ? (body.embeddings_provider as EmbeddingsProvider)
+      : storedEmbeddingsProvider
+    // A stored embeddings key belongs to one provider: switching provider
+    // needs a fresh key (or clearing it), never a silent reuse.
+    if (
+      embeddingsProvider !== storedEmbeddingsProvider &&
+      existing?.embeddings_api_key &&
+      !rawEmbeddingsKey &&
+      !clearEmbeddingsKey
+    ) {
+      return bad(t('ai.embeddingsKeyReenter'))
+    }
 
     let apiKeyPlain: string
     let baseUrl: string | null = null
@@ -192,6 +223,7 @@ export async function POST(request: Request) {
           autoReplyMaxPerConversation: maxPer,
           handoffAgentId: null,
           embeddingsApiKey: null,
+          embeddingsProvider: 'openai',
         })
       } catch (err) {
         if (err instanceof AiError) {
@@ -209,7 +241,7 @@ export async function POST(request: Request) {
     // embed), same "verify before save" discipline as the chat key.
     if (rawEmbeddingsKey) {
       try {
-        await embedTexts(rawEmbeddingsKey, ['ping'])
+        await embedTexts(rawEmbeddingsKey, ['ping'], { provider: embeddingsProvider })
       } catch (err) {
         if (err instanceof AiError) {
           return NextResponse.json(
@@ -239,6 +271,11 @@ export async function POST(request: Request) {
       shared.embeddings_api_key = encrypt(rawEmbeddingsKey)
     } else if (clearEmbeddingsKey) {
       shared.embeddings_api_key = null
+    }
+    // The provider moves only with a key change (enforced above), so the
+    // stored key and its provider always agree.
+    if (rawEmbeddingsKey || clearEmbeddingsKey || embeddingsProviderProvided) {
+      shared.embeddings_provider = embeddingsProvider
     }
 
     if (existing) {

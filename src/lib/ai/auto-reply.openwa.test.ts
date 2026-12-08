@@ -82,6 +82,7 @@ function aiConfig(): AiConfig {
     autoReplyMaxPerConversation: 3,
     handoffAgentId: null,
     embeddingsApiKey: null,
+    embeddingsProvider: 'openai',
   }
 }
 
