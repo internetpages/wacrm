@@ -3055,7 +3055,7 @@
     },
     "openwa": {
       "acceptRiskRequired": "Tick the box confirming you have read the ban-risk notice before connecting a number by QR.",
-      "siteUrlMissing": "NEXT_PUBLIC_SITE_URL is not set to a valid http(s) URL, so OpenWA has no address to deliver messages to. Set it to this app's public URL and restart.",
+      "siteUrlMissing": "{name} is not set to a valid http(s) URL, so OpenWA has no address to deliver messages to. Set NEXT_PUBLIC_SITE_URL to this app's public URL (or OPENWA_WEBHOOK_BASE_URL to the address OpenWA reaches this app at) and restart.",
       "gatewayNotConfigured": "The OpenWA gateway is not configured on this server (OPENWA_BASE_URL and OPENWA_API_KEY).",
       "gatewayFailed": "The OpenWA gateway did not respond as expected. Try again in a moment.",
       "channelLocked": "This account already has conversations, so its WhatsApp channel can't be changed.",

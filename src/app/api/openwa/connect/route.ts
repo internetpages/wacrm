@@ -11,6 +11,7 @@ import { createOpenwaClient, OpenwaError, type OpenwaClient } from '@/lib/openwa
 import {
   OPENWA_WEBHOOK_EVENTS,
   openwaSessionName,
+  openwaWebhookBase,
   openwaWebhookUrl,
 } from '@/lib/openwa/session-admin'
 import { encrypt } from '@/lib/whatsapp/encryption'
@@ -78,10 +79,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: t('openwa.acceptRiskRequired') }, { status: 400 })
     }
 
-    const webhookUrl = openwaWebhookUrl()
+    const webhookBase = openwaWebhookBase()
+    const webhookUrl = openwaWebhookUrl(webhookBase.value)
     if (!webhookUrl) {
-      console.error('[openwa/connect] NEXT_PUBLIC_SITE_URL is unset or invalid; refusing to register a webhook')
-      return NextResponse.json({ error: t('openwa.siteUrlMissing') }, { status: 500 })
+      console.error(`[openwa/connect] ${webhookBase.name} is unset or invalid; refusing to register a webhook`)
+      return NextResponse.json({ error: t('openwa.siteUrlMissing', { name: webhookBase.name }) }, { status: 500 })
     }
 
     const { data: existingRow, error: existingErr } = await supabase

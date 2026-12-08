@@ -92,6 +92,7 @@ beforeEach(() => {
   h.requiredRoles = []
   h.client = makeClient()
   vi.stubEnv('NEXT_PUBLIC_SITE_URL', SITE)
+  vi.stubEnv('OPENWA_WEBHOOK_BASE_URL', '')
 })
 
 afterEach(() => {
@@ -317,6 +318,30 @@ describe('POST /api/openwa/connect', () => {
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(body.error).toMatch(/NEXT_PUBLIC_SITE_URL/)
+    expect(h.client.createSession).not.toHaveBeenCalled()
+    expect(h.tables.whatsapp_config).toHaveLength(0)
+  })
+
+  it('OPENWA_WEBHOOK_BASE_URL overrides the webhook base (compose: OpenWA reaches wacrm by service name)', async () => {
+    vi.stubEnv('OPENWA_WEBHOOK_BASE_URL', 'http://wacrm:3000/')
+
+    // Headers still never steer it.
+    const res = await connect({ acceptRisk: true }, { 'x-forwarded-host': 'evil.example', host: 'evil.example' })
+
+    expect(res.status).toBe(200)
+    const [, hook] = h.client.createWebhook.mock.calls[0] as [string, { url: string }]
+    expect(hook.url).toBe('http://wacrm:3000/api/openwa/webhook')
+  })
+
+  it('an invalid OPENWA_WEBHOOK_BASE_URL is a config error, not a silent fallback to NEXT_PUBLIC_SITE_URL', async () => {
+    for (const bad of ['wacrm:3000', 'ftp://wacrm', 'not a url']) {
+      vi.stubEnv('OPENWA_WEBHOOK_BASE_URL', bad)
+
+      const res = await connect({ acceptRisk: true })
+
+      expect(res.status).toBe(500)
+      expect((await res.json()).error).toMatch(/OPENWA_WEBHOOK_BASE_URL/)
+    }
     expect(h.client.createSession).not.toHaveBeenCalled()
     expect(h.tables.whatsapp_config).toHaveLength(0)
   })

@@ -42,13 +42,26 @@ export function openwaSessionName(accountId: string): string {
 }
 
 /**
- * The URL OpenWA delivers webhooks to. Built only from the operator's
- * NEXT_PUBLIC_SITE_URL, never from request headers: a Host or
+ * The base URL OpenWA delivers webhooks to: OPENWA_WEBHOOK_BASE_URL when set
+ * (server-only; for when OpenWA reaches this app at another address than
+ * the browser does, e.g. http://wacrm:3000 inside docker-compose.openwa.yml),
+ * else NEXT_PUBLIC_SITE_URL. A set override is used alone, never falling back,
+ * so a typo in it fails loudly instead of pointing OpenWA at the wrong host.
+ */
+export function openwaWebhookBase(): { name: string; value: string | undefined } {
+  const override = process.env.OPENWA_WEBHOOK_BASE_URL?.trim()
+  if (override) return { name: 'OPENWA_WEBHOOK_BASE_URL', value: override }
+  return { name: 'NEXT_PUBLIC_SITE_URL', value: process.env.NEXT_PUBLIC_SITE_URL }
+}
+
+/**
+ * The URL OpenWA delivers webhooks to. Built only from operator env
+ * (openwaWebhookBase), never from request headers: a Host or
  * x-forwarded-host header is caller-controlled, and a URL built from one
  * would redirect every message webhook of the account to that host.
- * Null when the env is unset or not an http(s) URL.
+ * Null when the base is unset or not an http(s) URL.
  */
-export function openwaWebhookUrl(siteUrl: string | undefined = process.env.NEXT_PUBLIC_SITE_URL): string | null {
+export function openwaWebhookUrl(siteUrl: string | undefined = openwaWebhookBase().value): string | null {
   const base = siteUrl?.trim().replace(/\/+$/, '')
   if (!base) return null
   let parsed: URL
