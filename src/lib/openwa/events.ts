@@ -22,6 +22,7 @@ import { createOpenwaClient, OPENWA_DEFAULT_TIMEOUT_MS } from './client'
 import { matchNumberedReply, type NumberedOption } from './menu'
 import { openwaIdExactCandidates, openwaIdHashPattern } from './message-id'
 import {
+  isOpenwaContentType,
   nonIndividualChatReason,
   normalizeOpenwaMessage,
   type NormalizedOpenwaMessage,
@@ -131,11 +132,14 @@ async function buildContent(
   if (n.media) {
     const mimetype = n.media.inline?.mimetype ?? n.media.mimetype ?? null
     const filename = n.media.inline?.filename ?? n.media.filename ?? null
+    const mediaUrl = await mirrorOpenwaMedia(cfg, n, mimetype, filename)
     return {
       ...EMPTY_CONTENT,
-      // The caption, else (for a document) the sender's filename.
-      contentText: body || filename || null,
-      mediaUrl: await mirrorOpenwaMedia(cfg, n, mimetype, filename),
+      // The caption, else (for a document) the sender's filename. With
+      // neither, and no stored attachment (mirror failed or over the
+      // bucket limit), the type stands in so the bubble is never blank.
+      contentText: body || filename || (mediaUrl ? null : `[${n.msg.messageType}]`),
+      mediaUrl,
       mediaType: mimetype,
     }
   }
@@ -320,6 +324,13 @@ export async function handleOpenwaEcho(
 ): Promise<OpenwaEchoResult> {
   if (nonIndividualChatReason(data)) return 'ignored'
   if (!data.id || !data.to) return 'ignored'
+  // A revoke / protocol / notification echo is not a reply typed on the
+  // phone: recording it would pause AI and flows for nothing.
+  // An empty text is no content either.
+  if (!isOpenwaContentType(data.type) || (data.type === 'text' && !data.body?.trim())) {
+    console.info('[openwa] non-content message.sent echo ignored:', data.type, data.id)
+    return 'ignored'
+  }
 
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   await sleep(opts.graceMs ?? ECHO_GRACE_MS)

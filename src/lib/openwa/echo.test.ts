@@ -204,6 +204,22 @@ describe('handleOpenwaEcho', () => {
     expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(true)
   })
 
+  it('a non-content echo (revoke / protocol) is ignored and pauses nothing', async () => {
+    for (const type of ['revoked', 'protocol', 'e2e_notification', 'unknown']) {
+      expect(await handleOpenwaEcho(CFG, echo({ type, body: '' }), noWait)).toBe('ignored')
+    }
+    expect(await handleOpenwaEcho(CFG, echo({ type: 'text', body: '  ' }), noWait)).toBe('ignored')
+    expect(h.tables.messages).toHaveLength(0)
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(false)
+    expect(h.tables.flow_runs[0].status).toBe('active')
+  })
+
+  it('a content echo typed on the phone (image, no caption) is still recorded', async () => {
+    expect(await handleOpenwaEcho(CFG, echo({ type: 'image', body: '' }), noWait)).toBe('recorded_phone_reply')
+    expect(h.tables.messages[0]).toMatchObject({ content_text: '[image]' })
+    expect(h.tables.conversations[0].ai_autoreply_disabled).toBe(true)
+  })
+
   it('group echo is ignored', async () => {
     const sleep = vi.fn(async () => {})
     const group = echo({ to: '120363000000000000@g.us', chatId: '120363000000000000@g.us', isGroup: true, kind: 'group' })

@@ -78,6 +78,29 @@ export type NormalizedOpenwaMessage =
 const TYPE_ALIASES: Record<string, string> = { voice: 'audio' }
 
 /**
+ * OpenWA message types that carry content a person sent (the engine-neutral
+ * types of OpenwaMessagePayload.type). Anything else (a revoke, protocol or
+ * notification message) is not something typed on the phone.
+ */
+const CONTENT_TYPES: ReadonlySet<string> = new Set([
+  'text',
+  'image',
+  'video',
+  'audio',
+  'voice',
+  'document',
+  'sticker',
+  'location',
+  'contact',
+  'vcard',
+])
+
+/** Whether an OpenWA message type is content a person sent (see CONTENT_TYPES). */
+export function isOpenwaContentType(type: string | undefined): boolean {
+  return !!type && CONTENT_TYPES.has(type)
+}
+
+/**
  * Why a message's chat is out of scope, or null for a 1:1 chat. Phase 1 is
  * 1:1 chats only: groups, statuses, channels and broadcast lists are
  * dropped, for received messages and for `message.sent` echoes alike.

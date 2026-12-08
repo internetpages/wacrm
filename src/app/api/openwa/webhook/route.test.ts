@@ -294,6 +294,35 @@ describe('POST /api/openwa/webhook: message.received', () => {
     })
   })
 
+  it('media over the bucket limit with no caption or filename is not a blank bubble', async () => {
+    await deliver(
+      envelope(
+        'message.received',
+        inbound({
+          type: 'video',
+          body: '',
+          media: { mimetype: 'video/mp4', omitted: true, sizeBytes: 500 * 1024 * 1024 },
+        }),
+      ),
+    )
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(h.db.uploads).toHaveLength(0)
+    expect(h.tables.messages[0]).toMatchObject({ content_type: 'video', content_text: '[video]', media_url: null })
+  })
+
+  it('media whose mirror fails with no caption or filename falls back to its type', async () => {
+    fetchMock.mockResolvedValue(new Response('gone', { status: 500 }))
+    await deliver(
+      envelope(
+        'message.received',
+        inbound({ type: 'image', body: '', media: { mimetype: 'image/jpeg', omitted: true, sizeBytes: 1000 } }),
+      ),
+    )
+
+    expect(h.tables.messages[0]).toMatchObject({ content_type: 'image', content_text: '[image]', media_url: null })
+  })
+
   it('reply "2" with an open menu advances as interactive reply', async () => {
     seedThread()
     h.tables.openwa_menu_prompts.push({
