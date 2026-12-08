@@ -102,6 +102,7 @@ describe('/api/whatsapp/templates/[id] on an OpenWA account', () => {
           category: 'Marketing',
           language: 'en_US',
           body_text: 'Hello {{1}}',
+          footer_text: 'Reply STOP to opt out',
           sample_values: { body: ['Ana'] },
           buttons: [{ type: 'QUICK_REPLY', text: 'Stop' }],
         }),
@@ -116,6 +117,7 @@ describe('/api/whatsapp/templates/[id] on an OpenWA account', () => {
     expect(update?.row).toMatchObject({
       category: 'Marketing',
       body_text: 'Hello {{1}}',
+      footer_text: null,
       buttons: null,
       header_type: null,
       status: 'APPROVED',

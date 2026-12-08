@@ -975,6 +975,7 @@ export function TemplateManager() {
               )}
             </div>
 
+            {!openwa && (
             <div className="space-y-2">
               <Label className="text-muted-foreground">{t('footer')}</Label>
               <Input
@@ -987,6 +988,7 @@ export function TemplateManager() {
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
               />
             </div>
+            )}
 
             {!openwa && (
             <div className="space-y-2">

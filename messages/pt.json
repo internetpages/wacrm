@@ -1823,7 +1823,7 @@
       "toastLoadFailed": "Falha ao carregar os modelos",
       "toastSubmitFailed": "Falha ao enviar",
       "toastSubmitEditSuccess": "Edição enviada — a Meta costuma analisar em até 24 horas.",
-      "openwaNotice": "This number is connected by QR (OpenWA): templates are saved text with variables, sent as plain messages. No Meta approval, header media or buttons.",
+      "openwaNotice": "This number is connected by QR (OpenWA): templates are saved text with variables, sent as plain messages. No Meta approval, header, footer or buttons.",
       "openwaSave": "Save template",
       "toastOpenwaSaved": "Template saved",
       "toastOpenwaUpdated": "Template updated",
@@ -1872,7 +1872,9 @@
         "channelMetaDesc": "The official WhatsApp Business Platform. Needs a Meta app, a WhatsApp Business Account and an access token.",
         "riskTitle": "Before you connect a number",
         "riskIntro": "QR connection drives WhatsApp Web through an unofficial gateway. WhatsApp may restrict or ban numbers it sees used this way.",
-        "riskDedicated": "Use a dedicated number for the business, never your personal one. A ban is usually permanent and takes the number's chats with it.",
+        "riskDedicated": "Use a dedicated number you can afford to lose, never your main personal or business number.",
+        "riskAppeal": "If WhatsApp restricts the number, only WhatsApp can review it: you appeal through WhatsApp, and neither OpenWA nor this CRM can lift it.",
+        "riskRegulated": "Don't use it for regulated messaging such as healthcare or finance, or for large commercial sends; use the official Meta Cloud API for those.",
         "riskWarmup": "Warm up a new number: start with ordinary two-way conversations and raise your volume slowly over days, not hours.",
         "riskNoColdBlasts": "No cold blasts: only message people who asked to hear from you. Bulk messages to bought or scraped lists get numbers banned fastest.",
         "riskAccept": "I understand the ban risk and will connect a dedicated number.",
@@ -2995,7 +2997,8 @@
       "phoneCheckFailed": "Falha na verificação dos dados do número: {message}",
       "wabaNoApps": "O WABA não tem apps inscritos. Salve a configuração novamente para inscrevê-lo.",
       "wabaCheckFailed": "Falha na verificação da inscrição do WABA: {message}",
-      "noWabaId": "Nenhum WABA ID registrado — os webhooks não podem ser conectados sem ele. Adicione-o no formulário e salve novamente."
+      "noWabaId": "Nenhum WABA ID registrado — os webhooks não podem ser conectados sem ele. Adicione-o no formulário e salve novamente.",
+      "channelLocked": "This account is connected by QR (OpenWA), so Meta Cloud API credentials can't be saved on it. Its WhatsApp channel can't be changed here."
     },
     "media": {
       "idRequired": "O ID da mídia é obrigatório",

@@ -1823,7 +1823,7 @@
       "toastLoadFailed": "템플릿을 불러오지 못했습니다",
       "toastSubmitFailed": "제출하지 못했습니다",
       "toastSubmitEditSuccess": "수정 사항이 제출되었습니다 — Meta는 보통 24시간 이내에 검토합니다.",
-      "openwaNotice": "This number is connected by QR (OpenWA): templates are saved text with variables, sent as plain messages. No Meta approval, header media or buttons.",
+      "openwaNotice": "This number is connected by QR (OpenWA): templates are saved text with variables, sent as plain messages. No Meta approval, header, footer or buttons.",
       "openwaSave": "Save template",
       "toastOpenwaSaved": "Template saved",
       "toastOpenwaUpdated": "Template updated",
@@ -1872,7 +1872,9 @@
         "channelMetaDesc": "The official WhatsApp Business Platform. Needs a Meta app, a WhatsApp Business Account and an access token.",
         "riskTitle": "Before you connect a number",
         "riskIntro": "QR connection drives WhatsApp Web through an unofficial gateway. WhatsApp may restrict or ban numbers it sees used this way.",
-        "riskDedicated": "Use a dedicated number for the business, never your personal one. A ban is usually permanent and takes the number's chats with it.",
+        "riskDedicated": "Use a dedicated number you can afford to lose, never your main personal or business number.",
+        "riskAppeal": "If WhatsApp restricts the number, only WhatsApp can review it: you appeal through WhatsApp, and neither OpenWA nor this CRM can lift it.",
+        "riskRegulated": "Don't use it for regulated messaging such as healthcare or finance, or for large commercial sends; use the official Meta Cloud API for those.",
         "riskWarmup": "Warm up a new number: start with ordinary two-way conversations and raise your volume slowly over days, not hours.",
         "riskNoColdBlasts": "No cold blasts: only message people who asked to hear from you. Bulk messages to bought or scraped lists get numbers banned fastest.",
         "riskAccept": "I understand the ban risk and will connect a dedicated number.",
@@ -2995,7 +2997,8 @@
       "phoneCheckFailed": "전화번호 메타데이터 확인 실패: {message}",
       "wabaNoApps": "WABA에 구독된 앱이 없습니다. 설정을 다시 저장해 구독하세요.",
       "wabaCheckFailed": "WABA 구독 확인 실패: {message}",
-      "noWabaId": "등록된 WABA ID가 없습니다 — WABA ID 없이는 웹훅을 연결할 수 없습니다. 양식에 추가한 후 다시 저장하세요."
+      "noWabaId": "등록된 WABA ID가 없습니다 — WABA ID 없이는 웹훅을 연결할 수 없습니다. 양식에 추가한 후 다시 저장하세요.",
+      "channelLocked": "This account is connected by QR (OpenWA), so Meta Cloud API credentials can't be saved on it. Its WhatsApp channel can't be changed here."
     },
     "media": {
       "idRequired": "미디어 ID는 필수입니다",

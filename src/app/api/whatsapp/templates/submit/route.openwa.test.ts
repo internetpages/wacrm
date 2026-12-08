@@ -113,7 +113,7 @@ describe('POST /api/whatsapp/templates/submit on an OpenWA account', () => {
     })
   })
 
-  it('drops header media and buttons (body + variables only)', async () => {
+  it('drops header media, footer and buttons (body + variables only)', async () => {
     const res = await submit({
       name: 'promo',
       category: 'Marketing',
@@ -121,6 +121,7 @@ describe('POST /api/whatsapp/templates/submit on an OpenWA account', () => {
       header_type: 'image',
       header_media_url: 'https://cdn.test/x.png',
       body_text: 'Sale today',
+      footer_text: 'Reply STOP to opt out',
       buttons: [{ type: 'QUICK_REPLY', text: 'Stop' }],
     })
 
@@ -130,6 +131,7 @@ describe('POST /api/whatsapp/templates/submit on an OpenWA account', () => {
       header_content: null,
       header_media_url: null,
       header_handle: null,
+      footer_text: null,
       buttons: null,
       status: 'APPROVED',
     })

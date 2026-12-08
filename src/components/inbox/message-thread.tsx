@@ -68,6 +68,7 @@ import {
   withBusinessReaction,
 } from "@/lib/inbox/business-reaction";
 import { toast } from "sonner";
+import { isNotConnectedSendError } from "@/lib/inbox/whatsapp-connection";
 import { Button } from "@/components/ui/button";
 import {
   confirmedSendUpdate,
@@ -133,6 +134,8 @@ interface MessageThreadProps {
    * window (spec 5.6): no session timer, and the composer never locks.
    */
   channel?: WhatsAppChannel;
+  /** A send failed because the OpenWA number is not connected. */
+  onNotConnected?: () => void;
 }
 
 function formatDateSeparator(dateStr: string, t: ReturnType<typeof useTranslations>, locale: string): string {
@@ -193,6 +196,7 @@ export function MessageThread({
   contactPanelOpen,
   onToggleContactPanel,
   channel = "meta",
+  onNotConnected,
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
   const locale = useLocale();
@@ -620,6 +624,7 @@ export function MessageThread({
         if (!res.ok) {
           const reason = payload?.error || `HTTP ${res.status}`;
           console.error("Failed to send message:", reason);
+          if (isNotConnectedSendError(res.status, payload)) onNotConnected?.();
           toast.error(t("sendFailed", { reason }));
           // Mark the optimistic bubble as failed so the user sees what happened
           onUpdateMessage(tempId, { status: "failed" });
@@ -637,7 +642,7 @@ export function MessageThread({
         onUpdateMessage(tempId, { status: "failed" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t]
+    [conversation, onNewMessage, onUpdateMessage, onNotConnected, t]
   );
 
   const handleSendMedia = useCallback(
@@ -686,6 +691,7 @@ export function MessageThread({
         if (!res.ok) {
           const reason = data?.error || `HTTP ${res.status}`;
           console.error("Failed to send media:", reason);
+          if (isNotConnectedSendError(res.status, data)) onNotConnected?.();
           toast.error(t("sendFailed", { reason }));
           onUpdateMessage(tempId, { status: "failed" });
           // The upload never reached the recipient — GC the orphaned
@@ -703,7 +709,7 @@ export function MessageThread({
         void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, onNewMessage, onUpdateMessage, onNotConnected, t],
   );
 
   const handleSendInteractive = useCallback(
@@ -743,6 +749,7 @@ export function MessageThread({
         if (!res.ok) {
           const reason = data?.error || `HTTP ${res.status}`;
           console.error("Failed to send interactive message:", reason);
+          if (isNotConnectedSendError(res.status, data)) onNotConnected?.();
           toast.error(t("sendFailed", { reason }));
           onUpdateMessage(tempId, { status: "failed" });
           return;
@@ -756,7 +763,7 @@ export function MessageThread({
         onUpdateMessage(tempId, { status: "failed" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, onNewMessage, onUpdateMessage, onNotConnected, t],
   );
 
   const handleStatusChange = useCallback(
@@ -833,6 +840,7 @@ export function MessageThread({
         if (!res.ok) {
           const reason = payload?.error || `HTTP ${res.status}`;
           console.error("Failed to send template:", reason);
+          if (isNotConnectedSendError(res.status, payload)) onNotConnected?.();
           toast.error(t("sendTemplateFailed", { reason }));
           onUpdateMessage(tempId, { status: "failed" });
           return;
@@ -846,7 +854,7 @@ export function MessageThread({
         onUpdateMessage(tempId, { status: "failed" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, onNewMessage, onUpdateMessage, onNotConnected, t],
   );
 
   // Build a quick id → Message map so reply quotes can be rendered without

@@ -238,6 +238,8 @@ export function OpenwaConnect({
         <CardContent className="space-y-4">
           <ul className="list-disc space-y-1.5 pl-5 text-sm text-muted-foreground">
             <li>{t('riskDedicated')}</li>
+            <li>{t('riskAppeal')}</li>
+            <li>{t('riskRegulated')}</li>
             <li>{t('riskWarmup')}</li>
             <li>{t('riskNoColdBlasts')}</li>
           </ul>

@@ -30,6 +30,7 @@ import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
+import { getAccountChannel } from '@/lib/openwa/account'
 
 const t = getT('Api')
 
@@ -261,6 +262,13 @@ export async function POST(request: Request) {
 
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
+
+    // An OpenWA (QR) account keeps its channel: saving Meta credentials
+    // onto its row would make a Meta/OpenWA hybrid and break the
+    // one-number rule (spec 5.2). Refused before any Meta call.
+    if ((await getAccountChannel(supabase, accountId)) === 'openwa') {
+      return NextResponse.json({ error: t('whatsappConfig.channelLocked') }, { status: 409 })
+    }
 
     const body = await request.json()
     const { phone_number_id, waba_id, access_token, verify_token, pin } = body

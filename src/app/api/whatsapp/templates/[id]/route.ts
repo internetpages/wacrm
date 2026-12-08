@@ -121,7 +121,7 @@ export async function PATCH(
           header_media_url: null,
           header_handle: null,
           body_text: local.body_text,
-          footer_text: local.footer_text ?? null,
+          footer_text: null,
           buttons: null,
           sample_values: local.sample_values ?? null,
           status: 'APPROVED',
