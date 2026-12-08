@@ -12,6 +12,8 @@
 -- build the schema", not a spec of it — asserting every column here
 -- would just be the migrations restated in a second place, drifting.
 DO $$
+DECLARE
+  guard_outcome TEXT;
 BEGIN
   -- The core tables, from 001.
   IF to_regclass('public.messages') IS NULL THEN
@@ -246,6 +248,43 @@ BEGIN
   IF has_column_privilege('authenticated', 'public.notifications', 'title', 'UPDATE')
      OR has_table_privilege('authenticated', 'public.pending_message_statuses', 'SELECT') THEN
     RAISE EXCEPTION 'the 027/054 table restrictions were lost — migration 063';
+  END IF;
+
+  -- 066 (channel / openwa_* columns are server-only). Existence, then the
+  -- guard itself: as the browser role, inserting an OpenWA row must be
+  -- refused by the trigger (its own message, before RLS), while a plain
+  -- Meta row gets past the trigger and is stopped by RLS instead (no
+  -- auth.uid() here). Both inserts fail, so nothing is written.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'enforce_whatsapp_config_channel_columns'
+      AND tgrelid = 'public.whatsapp_config'::regclass
+      AND NOT tgisinternal
+  ) THEN
+    RAISE EXCEPTION 'enforce_whatsapp_config_channel_columns trigger is missing — migration 066 did not apply';
+  END IF;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    INSERT INTO public.whatsapp_config (account_id, user_id, channel, openwa_session_id)
+    VALUES (gen_random_uuid(), gen_random_uuid(), 'openwa', 'verify-schema-guard');
+    guard_outcome := 'inserted';
+  EXCEPTION WHEN OTHERS THEN
+    guard_outcome := SQLERRM;
+  END;
+  IF guard_outcome NOT LIKE '%set by the server only%' THEN
+    RESET ROLE;
+    RAISE EXCEPTION 'authenticated could insert an OpenWA whatsapp_config row (%) — migration 066', guard_outcome;
+  END IF;
+  BEGIN
+    INSERT INTO public.whatsapp_config (account_id, user_id, phone_number_id, access_token)
+    VALUES (gen_random_uuid(), gen_random_uuid(), 'verify-schema', 'verify-schema');
+    guard_outcome := 'inserted';
+  EXCEPTION WHEN OTHERS THEN
+    guard_outcome := SQLERRM;
+  END;
+  RESET ROLE;
+  IF guard_outcome LIKE '%set by the server only%' THEN
+    RAISE EXCEPTION 'the 066 guard refuses a plain Meta whatsapp_config insert — migration 066';
   END IF;
 
   RAISE NOTICE 'schema verification passed';
