@@ -58,7 +58,9 @@ guard stays on; only the host `wacrm` is allow-listed through
 ### Steps
 
 1. Apply every Supabase migration (the README covers this). The OpenWA
-   channel needs `061_openwa_channel.sql` and `062_broadcast_deferred.sql`.
+   channel needs `061_openwa_channel.sql`, `062_broadcast_deferred.sql` and
+   `066_whatsapp_config_channel_guard.sql` (makes the channel and session
+   columns writable by the server only).
 
 2. Create `.env.local` from the template and fill in the required values:
 
@@ -80,8 +82,21 @@ guard stays on; only the host `wacrm` is allow-listed through
 
    `HOST_PORT` moves wacrm's published port (default 3000);
    `OPENWA_HOST_PORT` moves OpenWA's (default 2785, bound to `127.0.0.1`
-   only). Pin an OpenWA release with
-   `OPENWA_IMAGE=ghcr.io/rmyndharis/openwa:<version>`.
+   only).
+
+   **Production: pinning the OpenWA image is required.** Without
+   `OPENWA_IMAGE` the compose file pulls `ghcr.io/rmyndharis/openwa:latest`,
+   so any rebuild or `docker compose pull` can move you to an OpenWA
+   release wacrm was not tested against. Set
+   `OPENWA_IMAGE=ghcr.io/rmyndharis/openwa:<version>` in `.env.local` and
+   change it deliberately.
+
+   The OpenWA container is named `openwa-api` (`container_name` in the
+   compose file). OpenWA's own standalone `docker-compose.yml` uses the
+   same name, so the two cannot run on one host: stop and remove a
+   standalone OpenWA install first, or rename the container in
+   `docker-compose.openwa.yml` (and use that name in the `docker exec` /
+   `docker logs` commands below).
 
 4. Wait until both are healthy:
 
@@ -111,6 +126,12 @@ guard stays on; only the host `wacrm` is allow-listed through
    acknowledgement, press **Connect** and scan the QR with the phone
    (WhatsApp → Settings → Linked devices → Link a device). A pairing code
    is offered as an alternative.
+
+   Connecting by QR removes any Meta Cloud API credentials saved on the
+   account. To go back to Meta later: **Disconnect** the QR number, choose
+   **Meta Cloud API** and save the credentials again. Either switch is
+   allowed only while the account has no conversations and no scheduled or
+   sending broadcast.
 
 ### Without the compose file
 
@@ -158,11 +179,26 @@ it in the `x-cron-secret` header. Without the variable the route answers
 503; with a wrong header, 401.
 
 Nothing inside the containers is scheduled. Use any external scheduler,
-for example a host crontab:
+for example a host crontab. **cron does not read `.env.local`**, so a bare
+`$AUTOMATION_CRON_SECRET` in a crontab line is empty and every run gets
+401: the broadcast sends its first batch and stops. Put the secret in the
+crontab itself (crontab variable lines are plain `NAME=value`, no quotes
+or `export`):
 
 ```cron
+AUTOMATION_CRON_SECRET=paste-the-same-value-as-in-.env.local
 * * * * * curl -fsS -H "x-cron-secret: $AUTOMATION_CRON_SECRET" http://localhost:3000/api/automations/cron > /dev/null
 ```
+
+or read it from `.env.local` on each run (adjust the path):
+
+```cron
+* * * * * curl -fsS -H "x-cron-secret: $(grep '^AUTOMATION_CRON_SECRET=' /path/to/wa-crm/.env.local | cut -d= -f2-)" http://localhost:3000/api/automations/cron > /dev/null
+```
+
+The port is wacrm's published port: `3000` unless you set `HOST_PORT`
+(step 3), in which case use that value. Check a line by running its curl
+by hand with `-i`: it must answer 200, not 401 or 503.
 
 On Windows, a Task Scheduler task repeating every minute that runs the same
 request (`curl.exe` ships with Windows) does the job; a hosted pinger or
@@ -208,7 +244,12 @@ description when it is for a PR).
 | 9 | Reply from the CRM and watch the ticks. | Ticks go sent → delivered → read as the customer receives and opens it. | [ ] |
 | 10 | Type a reply on the test phone itself, in the same chat. | The reply appears in the CRM conversation as outbound, and AI auto-reply pauses for that conversation. | [ ] |
 | 11 | Send a small broadcast to 3 opted-in numbers, with the cron running every minute. | All 3 receive it, about 20 s apart; the broadcast ends as sent with 3 sent recipients. | [ ] |
-| 12 | Settings → WhatsApp → Disconnect, and confirm. | Status shows disconnected; the linked device disappears from the phone's Linked devices; new messages no longer arrive. | [ ] |
+| 12 | After row 11, open each of the 3 recipients in the inbox. | The broadcast created no new conversations and no outbound "phone reply" rows for them, and AI auto-reply is still on for any existing conversation with them (no flow run was paused). | [ ] |
+| 13 | React to a customer's message from the CRM (e.g. 👍). | The reaction shows on the customer's phone; the CRM does not add it again as if the customer had reacted. | [ ] |
+| 14 | On the test phone, delete one of its own sent messages for everyone. | No "[revoked]" (or other placeholder) message appears in the CRM conversation, and AI auto-reply is still on for it. | [ ] |
+| 15 | Trigger a flow that sends a large video (tens of MB) and then waits for a reply. | The customer receives the video; the flow run stays active (not "paused by agent") and AI auto-reply stays on. | [ ] |
+| 16 | Settings → WhatsApp → Disconnect, and confirm. | Status shows disconnected; the linked device disappears from the phone's Linked devices; new messages no longer arrive. | [ ] |
+| 17 | On an idle account (no conversations, no scheduled or sending broadcast) whose QR number is disconnected: choose Meta Cloud API and save valid Meta credentials. | The save succeeds and the account is on Meta (Meta form, connection test passes). With a conversation in the account, or a broadcast sending, the same save is refused with a message saying why. | [ ] |
 
 ## Troubleshooting
 
