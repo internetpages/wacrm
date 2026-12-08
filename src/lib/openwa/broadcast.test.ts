@@ -53,7 +53,7 @@ vi.mock('./client', async (importOriginal) => {
 })
 
 import { OpenwaError, type OpenwaBatch, type OpenwaClient } from './client'
-import { deliverOpenwaBroadcast, OPENWA_BROADCAST_DELAY_MS, openwaBatchId } from './broadcast'
+import { deliverOpenwaBroadcast, normalizeEchoText, OPENWA_BROADCAST_DELAY_MS, openwaBatchId } from './broadcast'
 import { reconcileOpenwaBroadcasts } from './broadcast-reconcile'
 import { createBroadcast, deliverBroadcast } from '@/lib/whatsapp/broadcast-core'
 import { planBroadcastResume } from '@/lib/whatsapp/broadcast-resume'
@@ -399,6 +399,26 @@ describe('deliverOpenwaBroadcast', () => {
     const [, args] = sendBulk.mock.calls[0] as unknown as [string, BulkArgs]
     expect(args.messages).toEqual([{ chatId: `${phoneOf(0)}@c.us`, text: 'Hi Name0, the sale starts today' }])
     expect(rows()[0].openwa_text).toBe('Hi Name0, the sale starts today')
+  })
+})
+
+describe('broadcast text normalisation (echo matching)', () => {
+  it('stores and sends the normalised text, so its echo compares equal', async () => {
+    seed(1)
+    tables.message_templates[0].body_text = 'Hi {{1}},  \r\nthe sale starts today \r\n'
+    const { client, sendBulk } = stubClient()
+
+    await deliverOpenwaBroadcast(db, { accountId: ACCOUNT, broadcastId: BROADCAST, client, now: NOW })
+
+    const [, args] = sendBulk.mock.calls[0] as unknown as [string, BulkArgs]
+    expect(args.messages[0].text).toBe('Hi Name0,\nthe sale starts today')
+    expect(rows()[0].openwa_text).toBe('Hi Name0,\nthe sale starts today')
+  })
+
+  it('normalizeEchoText trims, converts CRLF and drops trailing whitespace per line', () => {
+    expect(normalizeEchoText('  a  \r\nb\t\r\n\n')).toBe('a\nb')
+    expect(normalizeEchoText('a\rb')).toBe('a\nb')
+    expect(normalizeEchoText('x')).toBe('x')
   })
 })
 

@@ -65,6 +65,21 @@ export const OPENWA_SLOT_CONFIRMED_STALE_MS = 60 * 60 * 1000
 /** Unaddressable recipients are failed and skipped; bound the look-ahead. */
 const MAX_RENDER_ROUNDS = 20
 
+/**
+ * The form a broadcast text is stored, sent and compared in, so an echo
+ * whose body WhatsApp Web or OpenWA reshaped (CRLF line breaks, a trailing
+ * newline or spaces) still matches its recipient row (handleOpenwaEcho
+ * rules (b) and (c)). Used on both the write and the compare side.
+ */
+export function normalizeEchoText(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/, ''))
+    .join('\n')
+    .trim()
+}
+
 export function openwaBatchId(broadcastId: string, chunkIndex: number, attempt: number): string {
   return `wacrm-${broadcastId}-${chunkIndex}-${attempt}`
 }
@@ -389,7 +404,9 @@ export async function deliverOpenwaBroadcast(
         } catch {
           chatId = null
         }
-        const text = templateContentText(template.row, params(row))
+        // Normalised, so the stored text is what goes out and what its echo is compared with.
+        const rendered = templateContentText(template.row, params(row))
+        const text = rendered ? normalizeEchoText(rendered) : rendered
         if (!chatId || !text) unaddressable.push(row.id)
         else outgoing.push({ row, chatId, text })
       }
@@ -568,13 +585,14 @@ async function matchUnidentifiedRecipient(
   column: 'openwa_chat_id' | 'contact_id',
   value: string,
 ): Promise<boolean | 'error'> {
-  if (!echo.body || !value) return false
+  const body = normalizeEchoText(echo.body)
+  if (!body || !value) return false
   const { data: pending, error: pendingError } = await db
     .from('broadcast_recipients')
     .select('id, status, broadcasts!inner(account_id)')
     .eq('broadcasts.account_id', accountId)
     .eq(column, value)
-    .eq('openwa_text', echo.body)
+    .eq('openwa_text', body)
     .not('openwa_batch_id', 'is', null)
     .is('whatsapp_message_id', null)
     .in('status', ['pending', 'sent'])

@@ -262,6 +262,26 @@ describe('handleOpenwaEcho for broadcast sends', () => {
     expect(h.tables.broadcast_recipients[0]).toMatchObject({ whatsapp_message_id: ECHO_ID, status: 'sent' })
   })
 
+  it('broadcast echo whose body gained a trailing newline is still skipped and back-filled', async () => {
+    h.tables.broadcast_recipients.push(broadcastRecipient())
+
+    expect(await handleOpenwaEcho(CFG, echo({ body: `${BROADCAST_TEXT}\n` }), noWait)).toBe('skipped_own_send')
+
+    expectNothingRecorded()
+    expect(h.tables.broadcast_recipients[0]).toMatchObject({ whatsapp_message_id: ECHO_ID, status: 'sent' })
+  })
+
+  it('broadcast echo whose body uses CRLF line breaks is still skipped and back-filled', async () => {
+    h.tables.broadcast_recipients.push(broadcastRecipient({ openwa_text: 'Hi Ada,\nthe sale starts today' }))
+
+    expect(
+      await handleOpenwaEcho(CFG, echo({ body: 'Hi Ada,\r\nthe sale starts today\r\n' }), noWait),
+    ).toBe('skipped_own_send')
+
+    expectNothingRecorded()
+    expect(h.tables.broadcast_recipients[0]).toMatchObject({ whatsapp_message_id: ECHO_ID, status: 'sent' })
+  })
+
   it('broadcast echo matched by stored message id is skipped', async () => {
     // Filled earlier from the batch results, in the bare-hash spelling.
     h.tables.broadcast_recipients.push(broadcastRecipient({ whatsapp_message_id: '3EB0PHONE789', status: 'delivered' }))
