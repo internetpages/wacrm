@@ -25,6 +25,12 @@ This repo is the product — clone or fork it to run your own CRM. The
 website, self-host docs and comparison guides are at
 [wacrm.tech](https://wacrm.tech).
 
+> **Based on [ArnasDon/wacrm](https://github.com/ArnasDon/wacrm)** —
+> this repository is a fork of wacrm by Arnas Donauskas, used under the
+> MIT License. It adds an OpenWA channel (WhatsApp Web gateway via
+> [rmyndharis/OpenWA](https://github.com/rmyndharis/OpenWA)) and
+> DeepSeek / Gemini AI providers. See [Credits](#credits-and-license).
+
 > **Not to be confused with** the WACRM Chrome extension, the WACRM
 > Shopify app or wacrm.net. Those are separate products with a similar
 > name; this project is the open-source one at wacrm.tech.
@@ -197,7 +203,8 @@ Key pages:
 
 - **App** — Next.js 16 (App Router), React 19, TypeScript, Tailwind v4.
 - **Data** — Supabase (Postgres + Auth + Storage + RLS).
-- **WhatsApp** — Meta Cloud API (official WhatsApp Business API).
+- **WhatsApp** — Meta Cloud API (official WhatsApp Business API), or
+  the OpenWA gateway (see [`docs/openwa.md`](./docs/openwa.md)).
 
 ## Contributing
 
@@ -208,6 +215,22 @@ rather than here. Details in
 [`CONTRIBUTING.md`](./CONTRIBUTING.md) and
 [`.github/SECURITY.md`](./.github/SECURITY.md).
 
-## License
+## Credits and license
+
+This project is built on
+**[wacrm](https://github.com/ArnasDon/wacrm)** by Arnas Donauskas,
+released under the MIT License. The original copyright notice and
+permission notice are kept unchanged in [`LICENSE`](./LICENSE), as the
+MIT License requires; they apply to all copies and substantial portions
+of this software, including the changes made in this fork.
+
+Changes in this fork include:
+
+- the OpenWA channel (QR connect, inbound/outbound messages, reactions,
+  echo handling, paced broadcasts), which talks to a separately run
+  [OpenWA](https://github.com/rmyndharis/OpenWA) gateway over its REST
+  API and webhooks. OpenWA is not bundled here; it is distributed under
+  its own license, see its repository;
+- DeepSeek and Gemini AI providers and a configurable embeddings provider.
 
 [MIT](./LICENSE). Fork it, brand it, host it.
