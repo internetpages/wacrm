@@ -2236,7 +2236,7 @@
     },
     "aiConfig": {
       "title": "에이전트 설정",
-      "description": "OpenAI, Anthropic, DeepSeek, Google Gemini 또는 OpenAI 호환 API 키를 직접 사용하세요. wacrm은 입력한 키로 제공업체를 직접 호출하므로 좌석당 AI 요금이 없으며 데이터는 그대로 유지됩니다. 받은 키는 받은편지함 AI 초안, 자동 응답 봇, Playground에 사용됩니다.",
+      "description": "OpenAI, Anthropic, DeepSeek, Google Gemini, OpenRouter 또는 OpenAI 호환 API 키를 직접 사용하세요. wacrm은 입력한 키로 제공업체를 직접 호출하므로 좌석당 AI 요금이 없으며 데이터는 그대로 유지됩니다. 받은 키는 받은편지함 AI 초안, 자동 응답 봇, Playground에 사용됩니다.",
       "adminOnlyConfig": "관리자와 소유자만 AI 설정을 변경할 수 있습니다.",
       "loadFailed": "AI 설정을 불러오지 못했습니다",
       "providerAndKey": "공급자 & 키",
@@ -2253,6 +2253,7 @@
       "embeddingsHint": "지식베이스를 임베딩하는 데만 사용되는 OpenAI 키입니다(text-embedding-3-small){sameKeyText}. 비워두면 키워드 검색을 사용합니다. 비우면 의미 기반 검색이 꺼집니다.",
       "sameKeyText": " — 위와 동일한 키를 사용할 수 있습니다",
       "deepseekNoEmbeddings": "DeepSeek에는 임베딩 API가 없어 DeepSeek 키는 여기에 사용할 수 없습니다. 의미 기반 검색을 쓰려면 OpenAI 또는 Gemini 키를 입력하고, 비워두면 키워드 검색을 사용합니다.",
+      "openrouterNoEmbeddings": "OpenRouter 키는 응답 생성에만 사용되며 지식 베이스에는 사용되지 않습니다. 의미 기반 검색을 쓰려면 OpenAI 또는 Gemini 키를 입력하고, 비워두면 키워드 검색을 사용합니다.",
       "embeddingsProvider": "임베딩 제공업체",
       "embeddingsHintGemini": "지식베이스를 임베딩하는 데만 사용되는 Gemini API 키입니다(gemini-embedding-2){sameKeyText}. 비워두면 키워드 검색을 사용합니다. 비우면 의미 기반 검색이 꺼집니다.",
       "embeddingsProviderSwitchHint": "OpenAI와 Gemini 임베딩은 서로 호환되지 않습니다. 새 제공업체의 키를 입력한 뒤 지식베이스에서 다시 색인을 실행해야 기존 문서도 의미 기반 검색에 포함됩니다.",

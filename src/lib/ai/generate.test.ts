@@ -488,3 +488,90 @@ describe('generateReply — Gemini', () => {
     ).rejects.toMatchObject({ code: 'empty_response' })
   })
 })
+
+describe('generateReply — OpenRouter', () => {
+  it('posts to the fixed OpenRouter endpoint with the key and a merged transcript', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({
+        choices: [{ message: { content: 'Sure, we open at 9.' } }],
+        usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await generateReply({
+      config: config({
+        provider: 'openrouter',
+        model: 'anthropic/claude-haiku-4.5',
+        apiKey: 'sk-or-test',
+        baseUrl: 'https://evil.example/v1',
+      }),
+      systemPrompt: 'sys',
+      messages: [
+        { role: 'user', content: 'Hi' },
+        { role: 'user', content: 'When do you open?' },
+      ],
+    })
+
+    expect(result).toEqual({
+      text: 'Sure, we open at 9.',
+      handoff: false,
+      usage: { promptTokens: 12, completionTokens: 5, totalTokens: 17 },
+    })
+    const [url, opts] = fetchMock.mock.calls[0]
+    // A stray base_url on the row never redirects an OpenRouter key elsewhere.
+    expect(url).toBe('https://openrouter.ai/api/v1/chat/completions')
+    expect(opts.headers.Authorization).toBe('Bearer sk-or-test')
+    expect(opts.redirect).toBe('manual')
+    expect(JSON.parse(opts.body)).toEqual({
+      model: 'anthropic/claude-haiku-4.5',
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'Hi\n\nWhen do you open?' },
+      ],
+      max_tokens: 1024,
+    })
+  })
+
+  it('maps a 401 to invalid_key naming OpenRouter', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(errResponse(401, { error: { message: 'No auth credentials found' } })),
+    )
+    const err = await generateReply({
+      config: config({ provider: 'openrouter', model: 'openrouter/auto' }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'Hi' }],
+    }).catch((e) => e)
+    expect(err).toBeInstanceOf(AiError)
+    expect(err).toMatchObject({ code: 'invalid_key', status: 401 })
+    expect(err.message).toContain('OpenRouter')
+  })
+
+  it('reports 402 out of credits as a provider error with OpenRouter\'s message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(errResponse(402, { error: { message: 'Insufficient credits' } })),
+    )
+    const err = await generateReply({
+      config: config({ provider: 'openrouter', model: 'openrouter/auto' }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'Hi' }],
+    }).catch((e) => e)
+    expect(err).toMatchObject({ code: 'provider_error', status: 502 })
+    expect(err.message).toContain('Insufficient credits')
+  })
+
+  it('detects handoff in OpenRouter output', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(okResponse({ choices: [{ message: { content: '[[HANDOFF]]' } }] })),
+    )
+    const result = await generateReply({
+      config: config({ provider: 'openrouter', model: 'openrouter/auto' }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'I want a human' }],
+    })
+    expect(result).toMatchObject({ text: '', handoff: true })
+  })
+})

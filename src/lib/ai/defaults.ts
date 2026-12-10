@@ -18,6 +18,9 @@ export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   deepseek: 'deepseek-flash',
   // Google's recommended cheap stable model for new projects (Dec 2026).
   gemini: 'gemini-3.5-flash-lite',
+  // OpenRouter's auto router picks a model per request; any vendor-prefixed
+  // ID (e.g. `openai/...`, `anthropic/...`) can replace it.
+  openrouter: 'openrouter/auto',
   openai_compatible: 'model-id',
 }
 

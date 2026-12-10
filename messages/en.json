@@ -2236,7 +2236,7 @@
     },
     "aiConfig": {
       "title": "Agent setup",
-      "description": "Bring your own OpenAI, Anthropic, DeepSeek, Google Gemini, or OpenAI-compatible API key. wacrm calls the provider directly with your key — no per-seat AI fees, and your data stays yours. This powers AI-drafted replies in the inbox, the auto-reply bot, and the Playground.",
+      "description": "Bring your own OpenAI, Anthropic, DeepSeek, Google Gemini, OpenRouter, or OpenAI-compatible API key. wacrm calls the provider directly with your key — no per-seat AI fees, and your data stays yours. This powers AI-drafted replies in the inbox, the auto-reply bot, and the Playground.",
       "adminOnlyConfig": "Only admins and owners can change the AI configuration.",
       "loadFailed": "Failed to load AI configuration",
       "providerAndKey": "Provider & key",
@@ -2253,6 +2253,7 @@
       "embeddingsHint": "An OpenAI key used only to embed your knowledge base (text-embedding-3-small){sameKeyText}. Leave blank to use keyword search instead. Clear it to turn semantic search off.",
       "sameKeyText": " — can be the same key as above",
       "deepseekNoEmbeddings": "DeepSeek has no embeddings API, so your DeepSeek key can't be used here. Add an OpenAI or Gemini key for semantic search, or leave it blank for keyword search.",
+      "openrouterNoEmbeddings": "Your OpenRouter key is used for replies only, not for the knowledge base. Add an OpenAI or Gemini key for semantic search, or leave it blank for keyword search.",
       "embeddingsProvider": "Embeddings provider",
       "embeddingsHintGemini": "A Gemini API key used only to embed your knowledge base (gemini-embedding-2){sameKeyText}. Leave blank to use keyword search instead. Clear it to turn semantic search off.",
       "embeddingsProviderSwitchHint": "OpenAI and Gemini embeddings aren't compatible. Enter a key for the new provider, then use Reindex in the knowledge base so semantic search covers your existing documents.",

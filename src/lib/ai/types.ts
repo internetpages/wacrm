@@ -11,6 +11,7 @@ export const AI_PROVIDERS = [
   'anthropic',
   'deepseek',
   'gemini',
+  'openrouter',
   'openai_compatible',
 ] as const
 

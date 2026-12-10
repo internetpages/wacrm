@@ -2236,7 +2236,7 @@
     },
     "aiConfig": {
       "title": "Configuração do agente",
-      "description": "Use sua própria chave da OpenAI, Anthropic, DeepSeek, Google Gemini ou de uma API compatível com OpenAI. O wacrm acessa o provedor diretamente com sua chave — sem cobrança de IA por usuário, e seus dados continuam sob seu controle. Essa configuração é usada nas respostas redigidas por IA na caixa de entrada, no bot de resposta automática e na Área de testes.",
+      "description": "Use sua própria chave da OpenAI, Anthropic, DeepSeek, Google Gemini, OpenRouter ou de uma API compatível com OpenAI. O wacrm acessa o provedor diretamente com sua chave — sem cobrança de IA por usuário, e seus dados continuam sob seu controle. Essa configuração é usada nas respostas redigidas por IA na caixa de entrada, no bot de resposta automática e na Área de testes.",
       "adminOnlyConfig": "Somente administradores e proprietários podem alterar a configuração de IA.",
       "loadFailed": "Falha ao carregar a configuração de IA",
       "providerAndKey": "Provedor e chave",
@@ -2253,6 +2253,7 @@
       "embeddingsHint": "Uma chave da OpenAI usada apenas para gerar embeddings da sua base de conhecimento (text-embedding-3-small){sameKeyText}. Deixe em branco para usar busca por palavras-chave. Apague-a para desativar a busca semântica.",
       "sameKeyText": " — pode ser a mesma chave acima",
       "deepseekNoEmbeddings": "A DeepSeek não tem uma API de embeddings, então sua chave da DeepSeek não funciona aqui. Adicione uma chave da OpenAI ou do Gemini para a busca semântica ou deixe em branco para usar busca por palavras-chave.",
+      "openrouterNoEmbeddings": "Sua chave da OpenRouter é usada só para as respostas, não para a base de conhecimento. Adicione uma chave da OpenAI ou do Gemini para a busca semântica ou deixe em branco para usar busca por palavras-chave.",
       "embeddingsProvider": "Provedor de embeddings",
       "embeddingsHintGemini": "Uma chave da API do Gemini usada apenas para gerar embeddings da sua base de conhecimento (gemini-embedding-2){sameKeyText}. Deixe em branco para usar busca por palavras-chave. Apague-a para desativar a busca semântica.",
       "embeddingsProviderSwitchHint": "Os embeddings da OpenAI e do Gemini não são compatíveis. Informe uma chave do novo provedor e depois use Reindexar na base de conhecimento para que a busca semântica cubra seus documentos existentes.",

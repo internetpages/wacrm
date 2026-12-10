@@ -44,6 +44,7 @@ const PROVIDER_LABEL: Record<Exclude<AiProvider, 'openai_compatible'>, string> =
   anthropic: 'Anthropic (Claude)',
   deepseek: 'DeepSeek',
   gemini: 'Google Gemini',
+  openrouter: 'OpenRouter',
 };
 
 const KEY_PLACEHOLDER: Record<AiProvider, string> = {
@@ -51,6 +52,7 @@ const KEY_PLACEHOLDER: Record<AiProvider, string> = {
   anthropic: 'sk-ant-...',
   deepseek: 'sk-...',
   gemini: 'AIza...',
+  openrouter: 'sk-or-...',
   openai_compatible: 'your-api-key',
 };
 
@@ -335,6 +337,7 @@ export function AiConfig() {
                     </SelectItem>
                     <SelectItem value="deepseek">{PROVIDER_LABEL.deepseek}</SelectItem>
                     <SelectItem value="gemini">{PROVIDER_LABEL.gemini}</SelectItem>
+                    <SelectItem value="openrouter">{PROVIDER_LABEL.openrouter}</SelectItem>
                     <SelectItem value="openai_compatible">
                       {t('providerOpenAiCompatible')}
                     </SelectItem>
@@ -470,6 +473,9 @@ export function AiConfig() {
               )}
               {provider === 'deepseek' && (
                 <p className="text-xs text-muted-foreground">{t('deepseekNoEmbeddings')}</p>
+              )}
+              {provider === 'openrouter' && (
+                <p className="text-xs text-muted-foreground">{t('openrouterNoEmbeddings')}</p>
               )}
             </div>
           </CardContent>

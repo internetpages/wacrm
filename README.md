@@ -29,7 +29,7 @@ website, self-host docs and comparison guides are at
 > this repository is a fork of wacrm by Arnas Donauskas, used under the
 > MIT License. It adds an OpenWA channel (WhatsApp Web gateway via
 > [rmyndharis/OpenWA](https://github.com/rmyndharis/OpenWA)) and
-> DeepSeek / Gemini AI providers. See [Credits](#credits-and-license).
+> DeepSeek / Gemini / OpenRouter AI providers. See [Credits](#credits-and-license).
 
 > **Not to be confused with** the WACRM Chrome extension, the WACRM
 > Shopify app or wacrm.net. Those are separate products with a similar
@@ -66,7 +66,7 @@ the better pick: [wacrm vs Kommo](https://wacrm.tech/blog/wacrm-vs-kommo) ·
 - **No-code automations** — triggers on inbound messages, new
   contacts, keywords, or schedule; conditional branches, waits,
   tags, webhooks. Visual builder.
-- **AI reply assistant** — bring your own OpenAI, Anthropic, DeepSeek or Gemini key
+- **AI reply assistant** — bring your own OpenAI, Anthropic, DeepSeek, Gemini or OpenRouter key
   (stored encrypted; no per-seat AI fee, your data stays yours).
   One-click AI-drafted replies in the inbox, plus an optional
   auto-reply bot with a per-conversation cap and clean human handoff.
@@ -231,6 +231,7 @@ Changes in this fork include:
   [OpenWA](https://github.com/rmyndharis/OpenWA) gateway over its REST
   API and webhooks. OpenWA is not bundled here; it is distributed under
   its own license, see its repository;
-- DeepSeek and Gemini AI providers and a configurable embeddings provider.
+- DeepSeek, Gemini and OpenRouter AI providers and a configurable
+  embeddings provider.
 
 [MIT](./LICENSE). Fork it, brand it, host it.
