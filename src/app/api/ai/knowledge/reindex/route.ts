@@ -12,9 +12,11 @@ const t = getT('Api')
  * POST /api/ai/knowledge/reindex  (admin+)
  *
  * Re-chunk and re-embed every document in the account. The main use is
- * after adding an embeddings key: existing documents were stored
- * lexical-only, and this backfills their vectors so semantic search
- * turns on. Also recovers documents whose indexing failed earlier.
+ * after adding an embeddings key, or switching it between OpenAI and
+ * Gemini: existing documents were stored lexical-only or in the other
+ * model's vector space (which semantic search skips), and this
+ * re-embeds them with the current key. Also recovers documents whose
+ * indexing failed earlier.
  */
 export async function POST() {
   try {
@@ -24,7 +26,7 @@ export async function POST() {
 
     const { data: docs, error } = await supabase
       .from('ai_knowledge_documents')
-      .select('id, content')
+      .select('id, content, source')
       .eq('account_id', accountId)
     if (error) {
       console.error('[ai/knowledge/reindex] fetch error:', error)
@@ -34,10 +36,11 @@ export async function POST() {
       )
     }
 
-    const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      supabase,
-      accountId,
-    )
+    const {
+      key: embeddingsApiKey,
+      provider: embeddingsProvider,
+      corrupt,
+    } = await loadEmbeddingsKey(supabase, accountId)
     // The whole point of Reindex is usually to backfill embeddings — so
     // if a key is configured but can't be decrypted, don't quietly do a
     // lexical-only pass and report success. Stop and tell the admin.
@@ -59,7 +62,14 @@ export async function POST() {
     const keywordOnly: string[] = []
     for (const doc of docs ?? []) {
       try {
-        const result = await ingestDocument(supabase, accountId, { embeddingsApiKey }, doc.id, doc.content)
+        const result = await ingestDocument(
+          supabase,
+          accountId,
+          { embeddingsApiKey, embeddingsProvider },
+          doc.id,
+          doc.content,
+          { website: doc.source === 'website' },
+        )
         reindexed += 1
         if (result.keywordOnly) {
           keywordOnly.push(doc.id)

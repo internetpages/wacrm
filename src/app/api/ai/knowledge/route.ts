@@ -22,8 +22,11 @@ export async function GET() {
     const { supabase, accountId } = await getCurrentAccount()
     const { data, error } = await supabase
       .from('ai_knowledge_documents')
-      .select('id, title, updated_at')
+      .select('id, title, updated_at, source, source_url, sync_status')
       .eq('account_id', accountId)
+      // The knowledge list shows manual documents; synced pages are
+      // listed under their website source.
+      .eq('source', 'manual')
       .order('updated_at', { ascending: false })
     if (error) {
       console.error('[ai/knowledge GET] error:', error)
@@ -73,16 +76,17 @@ export async function POST(request: Request) {
       )
     }
 
-    const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      supabase,
-      accountId,
-    )
+    const {
+      key: embeddingsApiKey,
+      provider: embeddingsProvider,
+      corrupt,
+    } = await loadEmbeddingsKey(supabase, accountId)
     let ingest: IngestResult
     try {
       ingest = await ingestDocument(
         supabase,
         accountId,
-        { embeddingsApiKey },
+        { embeddingsApiKey, embeddingsProvider },
         doc.id,
         content,
       )

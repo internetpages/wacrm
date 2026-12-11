@@ -101,3 +101,44 @@ describe('POST /api/ai/test stored key reuse', () => {
     ])
   })
 })
+
+describe('POST /api/ai/test provider selection', () => {
+  it('tests a fresh DeepSeek key without a base URL', async () => {
+    const res = await post({ provider: 'deepseek', model: 'deepseek-flash', api_key: 'ds-key' })
+    expect(res.status).toBe(200)
+    expect(h.validateCalls).toEqual([{ provider: 'deepseek', apiKey: 'ds-key', baseUrl: null }])
+  })
+
+  it('reuses a stored DeepSeek key for a DeepSeek re-test', async () => {
+    h.stored = { api_key: 'enc-ds', provider: 'deepseek', base_url: null }
+    const res = await post({ provider: 'deepseek', model: 'deepseek-v4-pro' })
+    expect(res.status).toBe(200)
+    expect(h.validateCalls).toEqual([{ provider: 'deepseek', apiKey: 'plain:enc-ds', baseUrl: null }])
+  })
+
+  it('never sends a stored DeepSeek key to another provider', async () => {
+    h.stored = { api_key: 'enc-ds', provider: 'deepseek', base_url: null }
+    const res = await post({ provider: 'openai', model: 'gpt-5.4-mini' })
+    expect(res.status).toBe(400)
+    expect(h.validateCalls).toHaveLength(0)
+  })
+
+  it('tests a fresh Gemini key without a base URL', async () => {
+    const res = await post({ provider: 'gemini', model: 'gemini-3.5-flash-lite', api_key: 'gm-key' })
+    expect(res.status).toBe(200)
+    expect(h.validateCalls).toEqual([{ provider: 'gemini', apiKey: 'gm-key', baseUrl: null }])
+  })
+
+  it('never sends a stored DeepSeek key to Gemini', async () => {
+    h.stored = { api_key: 'enc-ds', provider: 'deepseek', base_url: null }
+    const res = await post({ provider: 'gemini', model: 'gemini-3.5-flash-lite' })
+    expect(res.status).toBe(400)
+    expect(h.validateCalls).toHaveLength(0)
+  })
+
+  it('rejects an unknown provider', async () => {
+    const res = await post({ provider: 'mistral', model: 'x', api_key: 'k' })
+    expect(res.status).toBe(400)
+    expect(h.validateCalls).toHaveLength(0)
+  })
+})

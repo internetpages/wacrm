@@ -330,7 +330,8 @@
   },
   "Inbox": {
     "page": {
-      "whatsappNotConnected": "WhatsApp® is not connected. Go to Settings to connect your account."
+      "whatsappNotConnected": "WhatsApp® is not connected. Go to Settings to connect your account.",
+      "openwaNotConnected": "WhatsApp number not connected — reconnect in Settings"
     },
     "conversationList": {
       "searchPlaceholder": "Search conversations...",
@@ -454,6 +455,8 @@
       "aiBadgeTitle": "Sent automatically by the AI assistant",
       "notDelivered": "Not delivered",
       "download": "Download",
+      "transcript": "Transcript",
+      "transcribing": "Transcribing…",
       "downloadFailed": "Couldn't download the attachment",
       "viewImage": "View image",
       "expandVideo": "Expand video",
@@ -909,6 +912,7 @@
       "delivered": "Delivered",
       "read": "Read",
       "replied": "Replied",
+      "deferred": "Deferred",
       "unknown": "Unknown"
     },
     "detail": {
@@ -962,6 +966,7 @@
       "unknownContact": "Unknown"
     },
     "new": {
+      "toastOpenwaStartFailed": "The broadcast was saved but could not be started: {error}. Open it and select Resume sending.",
       "title": "New Broadcast",
       "subtitle": "Create and send a broadcast message to your contacts.",
       "steps": {
@@ -984,6 +989,8 @@
       "back": "Back",
       "cancel": "Cancel",
       "chooseTemplate": {
+        "openwaTitle": "Choose a Saved Message",
+        "openwaSubtitle": "This number is connected by QR (OpenWA): the broadcast sends the text of a saved template as a plain message. No Meta template or approval is needed.",
         "title": "Choose a Template",
         "subtitle": "Select an approved message template for your broadcast.",
         "noTemplates": "No templates available.",
@@ -1067,6 +1074,8 @@
         "sampleCompany": "Acme Corp"
       },
       "scheduleSend": {
+        "openwaWarning": "Send only to people who expect to hear from you.",
+        "openwaPacing": "Messages go out from the server one at a time, at least 20 seconds apart, in batches of up to 100. The next batch starts on the next scheduled check after the previous one finishes, so a large broadcast can take hours. Recipients over the number's daily sending limit are retried a day later.",
         "title": "Review & Send",
         "subtitle": "Give your broadcast a name and confirm sending.",
         "broadcastName": "Broadcast Name",
@@ -1614,6 +1623,7 @@
       "notSetup": "Not set up yet",
       "connected": "Connected",
       "needsReconnecting": "Needs reconnecting",
+      "viaQr": "QR (OpenWA)",
       "viewTeamMembers": "View team members",
       "membersCount": "{count} {count, plural, =1 {member} other {members}}",
       "pendingInvites": "{count} pending {count, plural, =1 {invite} other {invites}}",
@@ -1821,6 +1831,10 @@
       "toastLoadFailed": "Failed to load templates",
       "toastSubmitFailed": "Failed to submit",
       "toastSubmitEditSuccess": "Edit submitted — Meta typically reviews within 24 hours.",
+      "openwaNotice": "This number is connected by QR (OpenWA): templates are saved text with variables, sent as plain messages. No Meta approval, header, footer or buttons.",
+      "openwaSave": "Save template",
+      "toastOpenwaSaved": "Template saved",
+      "toastOpenwaUpdated": "Template updated",
       "toastSubmitNewSuccess": "Submitted to Meta — typical review time is 24 hours. Status updates automatically.",
       "toastSaveEditDry": "Template updated (dry-run — no Meta call)",
       "toastSaveNewDry": "Template saved (dry-run — no Meta call)",
@@ -1858,6 +1872,64 @@
       "ownerHint": "Full control over account and billing"
     },
     "whatsapp": {
+      "openwa": {
+        "channelLabel": "How do you want to connect WhatsApp?",
+        "channelOpenwa": "Connect with QR (OpenWA)",
+        "channelOpenwaDesc": "Link an existing WhatsApp number by scanning a QR code with your phone. Unofficial: the number can be banned.",
+        "channelMeta": "Meta Cloud API",
+        "channelMetaDesc": "The official WhatsApp Business Platform. Needs a Meta app, a WhatsApp Business Account and an access token.",
+        "riskTitle": "Before you connect a number",
+        "riskIntro": "QR connection drives WhatsApp Web through an unofficial gateway. WhatsApp may restrict or ban numbers it sees used this way.",
+        "riskDedicated": "Use a dedicated number you can afford to lose, never your main personal or business number.",
+        "riskAppeal": "If WhatsApp restricts the number, only WhatsApp can review it: you appeal through WhatsApp, and neither OpenWA nor this CRM can lift it.",
+        "riskRegulated": "Don't use it for regulated messaging such as healthcare or finance, or for large commercial sends; use the official Meta Cloud API for those.",
+        "riskWarmup": "Warm up a new number: start with ordinary two-way conversations and raise your volume slowly over days, not hours.",
+        "riskNoColdBlasts": "No cold blasts: only message people who asked to hear from you. Bulk messages to bought or scraped lists get numbers banned fastest.",
+        "metaCredsWarning": "Connecting by QR removes the Meta Cloud API credentials saved on this account (phone number ID, WABA ID and access token). Write them down first if you may switch back.",
+        "riskAccept": "I understand the ban risk and will connect a dedicated number.",
+        "connect": "Connect",
+        "connecting": "Connecting…",
+        "connectFailed": "Could not start the connection. Try again.",
+        "adminOnly": "Only account admins can connect or disconnect the number.",
+        "title": "QR connection (OpenWA)",
+        "description": "Your number is linked as a WhatsApp Web device through the OpenWA gateway.",
+        "status": {
+          "created": "Starting",
+          "initializing": "Starting",
+          "qr_ready": "Waiting for scan",
+          "authenticating": "Linking",
+          "ready": "Connected",
+          "action_required": "Action needed",
+          "disconnected": "Disconnected",
+          "failed": "Failed",
+          "restricted": "Restricted"
+        },
+        "connectedNumber": "Connected number",
+        "numberPending": "Waiting for the number…",
+        "notPairedYet": "Not linked yet",
+        "restrictedHelp": "WhatsApp has restricted this number. Stop sending for now; if the restriction stays, disconnect and use another number.",
+        "restartHelp": "The session stopped. Start it again to get a new QR code.",
+        "restart": "Start again",
+        "scanHelp": "On your phone, open WhatsApp → Settings → Linked devices → Link a device, then scan this code.",
+        "qrAlt": "WhatsApp QR code",
+        "waitingQr": "Waiting for the QR code…",
+        "usePairingCode": "Use pairing code instead",
+        "useQr": "Use QR code instead",
+        "pairingPhoneLabel": "Phone number with country code",
+        "pairingPhonePlaceholder": "15551234567",
+        "getCode": "Get code",
+        "pairingHelp": "On your phone, open WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead, and enter this code.",
+        "pairingFailed": "Could not get a pairing code.",
+        "disconnect": "Disconnect",
+        "disconnectConfirmTitle": "Disconnect this number?",
+        "disconnectConfirmDesc": "The number is logged out of this CRM and stops receiving messages here. You can connect again later with a new QR code.",
+        "cancel": "Cancel",
+        "disconnectFailed": "Could not disconnect the number. Try again.",
+        "disconnectedToast": "Number disconnected",
+        "connectedToast": "WhatsApp number connected",
+        "switchBackHint": "To switch back to Meta Cloud API later: disconnect the QR number, choose Meta Cloud API above and save your credentials again. This works only while the account has no conversations and no running broadcasts.",
+        "switchBackLocked": "To switch this account to Meta Cloud API, disconnect the QR number first. Switching works only while the account has no conversations and no running broadcasts."
+      },
       "title": "WhatsApp connection",
       "description": "Connect your Meta WhatsApp Business API. Credentials, webhook, and setup steps all live here.",
       "tokenCorrupted": "Stored token can't be decrypted",
@@ -2166,7 +2238,7 @@
     },
     "aiConfig": {
       "title": "Agent setup",
-      "description": "Bring your own OpenAI, Anthropic, or OpenAI-compatible API key. wacrm calls the provider directly with your key — no per-seat AI fees, and your data stays yours. This powers AI-drafted replies in the inbox, the auto-reply bot, and the Playground.",
+      "description": "Bring your own OpenAI, Anthropic, DeepSeek, Google Gemini, OpenRouter, or OpenAI-compatible API key. wacrm calls the provider directly with your key — no per-seat AI fees, and your data stays yours. This powers AI-drafted replies in the inbox, the auto-reply bot, and the Playground.",
       "adminOnlyConfig": "Only admins and owners can change the AI configuration.",
       "loadFailed": "Failed to load AI configuration",
       "providerAndKey": "Provider & key",
@@ -2182,6 +2254,12 @@
       "optionalSemanticSearch": "(optional — enables semantic knowledge-base search)",
       "embeddingsHint": "An OpenAI key used only to embed your knowledge base (text-embedding-3-small){sameKeyText}. Leave blank to use keyword search instead. Clear it to turn semantic search off.",
       "sameKeyText": " — can be the same key as above",
+      "deepseekNoEmbeddings": "DeepSeek has no embeddings API, so your DeepSeek key can't be used here. Add an OpenAI or Gemini key for semantic search, or leave it blank for keyword search.",
+      "openrouterNoEmbeddings": "Your OpenRouter key is used for replies only, not for the knowledge base. Add an OpenAI or Gemini key for semantic search, or leave it blank for keyword search.",
+      "embeddingsProvider": "Embeddings provider",
+      "embeddingsHintGemini": "A Gemini API key used only to embed your knowledge base (gemini-embedding-2){sameKeyText}. Leave blank to use keyword search instead. Clear it to turn semantic search off.",
+      "embeddingsProviderSwitchHint": "OpenAI and Gemini embeddings aren't compatible. Enter a key for the new provider, then use Reindex in the knowledge base so semantic search covers your existing documents.",
+      "embeddingsProviderChangedReindex": "Embeddings provider changed. Reindex your knowledge base so semantic search covers existing documents.",
       "behaviour": "Behaviour",
       "behaviourDesc": "Tell the assistant about your business — products, tone, what it may and may not promise. This context feeds both drafts and auto-replies.",
       "businessContext": "Business context & instructions",
@@ -2190,6 +2268,9 @@
       "enableAssistantDesc": "Master switch. Turns on the “Draft with AI” button in the inbox.",
       "autoReply": "Auto-reply to inbound messages",
       "autoReplyDesc": "The bot answers new inbound messages automatically (only when no flow handles them and no agent is assigned). Hands off to a human when it can’t help.",
+      "transcribeVoiceNotes": "Transcribe voice notes",
+      "transcribeVoiceNotesDesc": "Voice notes are transcribed with your AI key, shown in the inbox, and answered by the bot like a text message. Audio over 5 minutes or 10 MB is skipped.",
+      "transcribeVoiceNotesUnsupported": "Needs a Google Gemini or OpenAI key. With this provider the bot asks customers to type instead.",
       "maxAutoReplies": "Max auto-replies per conversation",
       "maxAutoRepliesDesc": "After this many bot replies in one thread, the bot goes quiet.",
       "handoffTo": "Hand off to",
@@ -2258,6 +2339,68 @@
       "textPlaceholder": "The message text to insert",
       "cancel": "Cancel",
       "save": "Save"
+    },
+    "aiWebsite": {
+      "title": "Website sources",
+      "description": "Sync pages from your own website into the knowledge base. The bot answers from them and can share the page link. Manual documents always win when they disagree with a page.",
+      "loading": "Loading…",
+      "noSources": "No website sources yet.",
+      "addSource": "Add website",
+      "startUrl": "Start URL",
+      "startUrlRequired": "Enter the website's start URL.",
+      "sitemapUrl": "Sitemap URL (optional)",
+      "sitemapUrlPlaceholder": "Found automatically when left empty",
+      "includePatterns": "Only include paths (optional)",
+      "includePatternsPlaceholder": "/hosting/\n/pricing/",
+      "excludePatterns": "Exclude paths",
+      "patternsHelp": "One path per line. A path matches everything under it; * matches any text. Leave “Only include” empty to sync the whole site.",
+      "maxPages": "Max pages",
+      "schedule": "Schedule",
+      "scheduleManual": "Manual",
+      "scheduleDaily": "Daily",
+      "scheduleWeekly": "Weekly",
+      "save": "Save",
+      "cancel": "Cancel",
+      "saved": "Website source saved.",
+      "saveFailed": "Could not save the website source.",
+      "loadFailed": "Could not load website sources.",
+      "edit": "Edit",
+      "delete": "Delete",
+      "deleteConfirm": "Delete {url} and all pages synced from it?",
+      "deleted": "Website source deleted.",
+      "deleteFailed": "Could not delete the website source.",
+      "syncNow": "Sync now",
+      "syncStarted": "Sync started. This page updates while it runs.",
+      "syncFailed": "Could not start the sync.",
+      "showPages": "Synced pages",
+      "lastSync": "Last sync: {time}",
+      "maxPagesShort": "up to {count} pages",
+      "statusRunning": "Syncing",
+      "statusSucceeded": "Synced",
+      "statusPartial": "Synced with errors",
+      "statusFailed": "Failed",
+      "statusNever": "Never synced",
+      "capped": "Stopped at the page limit; pages past it were not checked.",
+      "failedUrls": "{count, plural, one {# page failed} other {# pages failed}}",
+      "pagesReadOnly": "Synced pages are read-only. Edit them on your website, then sync again.",
+      "noPages": "No pages synced yet.",
+      "pageActive": "Active",
+      "pageRemoved": "Removed",
+      "pageExcludedStatus": "Excluded",
+      "pageNoContent": "No content",
+      "excludePage": "Exclude",
+      "includePage": "Include again",
+      "pageExcluded": "Page excluded from the knowledge base and future syncs.",
+      "pageIncluded": "Page will be synced again on the next run.",
+      "count": {
+        "found": "Found",
+        "added": "Added",
+        "updated": "Updated",
+        "unchanged": "Unchanged",
+        "removed": "Removed",
+        "failed": "Failed",
+        "noContent": "No content"
+      }
     }
   },
   "SignupPage": {
@@ -2395,6 +2538,7 @@
       "llmCalls": "LLM calls",
       "autoReply": "Auto-reply",
       "drafts": "Drafts",
+      "transcription": "Transcription",
       "tokens": "Tokens",
       "tokensPerDay": "Tokens per day",
       "byModel": "By model",
@@ -2852,6 +2996,8 @@
       "apiKeyRequired": "api_key is required",
       "validateWithProviderFailed": "Could not validate the API key with the provider.",
       "embeddingsKeyError": "Embeddings key: {message}",
+      "embeddingsProviderInvalid": "Embeddings provider must be OpenAI or Gemini.",
+      "embeddingsKeyReenter": "The saved embeddings key belongs to the other provider. Enter a key for the new provider, or clear the field to turn semantic search off.",
       "validateEmbeddingsFailed": "Could not validate the embeddings key.",
       "saveConfigFailed": "Failed to save AI configuration",
       "deleteConfigFailed": "Failed to delete AI configuration",
@@ -2883,6 +3029,19 @@
         "savedIndexFailed": "Saved, but semantic indexing failed ({message}). Lexical search still works; use Reindex to retry.",
         "savedNotIndexed": "Saved, but indexing failed ({message}). The document is not searchable yet; use Reindex to retry.",
         "savedKeywordOnly": "Saved with keyword search only — your embeddings key could not be decrypted (check ENCRYPTION_KEY, then re-enter the key)."
+      },
+      "website": {
+        "loadFailed": "Could not load website sources.",
+        "saveFailed": "Could not save the website source.",
+        "deleteFailed": "Could not delete the website source.",
+        "startUrlInvalid": "Enter a valid http(s) start URL.",
+        "startUrlBlocked": "That address points to a private or reserved network and cannot be synced.",
+        "sitemapInvalid": "The sitemap URL must be on the same website as the start URL.",
+        "patternsInvalid": "Path patterns are invalid (at most 50, each up to 200 characters).",
+        "maxPagesInvalid": "Max pages must be a whole number from 1 to 1000.",
+        "scheduleInvalid": "Schedule must be manual, daily or weekly.",
+        "tooManySources": "This workspace already has the maximum of 10 website sources.",
+        "alreadyRunning": "A sync is already running for this website."
       }
     },
     "automations": {
@@ -2915,7 +3074,8 @@
       "recipientsRequired": "Provide either `recipients` (preferred) or `phone_numbers` — must be a non-empty array",
       "templateNameRequired": "template_name is required",
       "templateMalformed": "Template row is malformed locally — run \"Sync from Meta\" in Settings to repair it before broadcasting.",
-      "invalidPhoneFormat": "Invalid phone number format"
+      "invalidPhoneFormat": "Invalid phone number format",
+      "openwaServerDelivery": "This number is connected by QR (OpenWA). Its broadcasts are sent from the server with pacing; start one from the broadcast wizard or resume it from the broadcast page."
     },
     "whatsappConfig": {
       "fetchFailed": "Failed to fetch configuration",
@@ -2936,7 +3096,10 @@
       "phoneCheckFailed": "Phone metadata check failed: {message}",
       "wabaNoApps": "WABA has no subscribed apps. Re-save the configuration to subscribe.",
       "wabaCheckFailed": "WABA subscription check failed: {message}",
-      "noWabaId": "No WABA ID on file — webhooks can't be wired without it. Add it in the form and re-save."
+      "noWabaId": "No WABA ID on file — webhooks can't be wired without it. Add it in the form and re-save.",
+      "channelLocked": "This account already has conversations on its QR-connected (OpenWA) number, so its WhatsApp channel can't be switched back to Meta Cloud API.",
+      "broadcastsOpen": "Finish or cancel running broadcasts before switching back to Meta Cloud API.",
+      "openwaSessionActive": "Disconnect the QR-connected (OpenWA) number first, then save your Meta Cloud API credentials to switch this account's channel back to Meta."
     },
     "media": {
       "idRequired": "Media ID is required",
@@ -2981,7 +3144,21 @@
       "alreadyExists": "A template named {name} ({language}) already exists in this account. Edit or resubmit that template instead of creating a new one.",
       "submitFailed": "Failed to submit template.",
       "metaApiStatus": "Meta API error: {status}",
-      "syncFailed": "Failed to sync templates"
+      "syncFailed": "Failed to sync templates",
+      "metaOnlyOpenwa": "Not available on QR-connected (OpenWA) numbers: templates there are saved locally and need no Meta approval."
+    },
+    "openwa": {
+      "acceptRiskRequired": "Tick the box confirming you have read the ban-risk notice before connecting a number by QR.",
+      "siteUrlMissing": "{name} is not set to a valid http(s) URL, so OpenWA has no address to deliver messages to. Set NEXT_PUBLIC_SITE_URL to this app's public URL (or OPENWA_WEBHOOK_BASE_URL to the address OpenWA reaches this app at) and restart.",
+      "gatewayNotConfigured": "The OpenWA gateway is not configured on this server (OPENWA_BASE_URL and OPENWA_API_KEY).",
+      "gatewayFailed": "The OpenWA gateway did not respond as expected. Try again in a moment.",
+      "channelLocked": "This account already has conversations, so its WhatsApp channel can't be changed.",
+      "broadcastsOpen": "Finish or cancel running broadcasts before switching to OpenWA.",
+      "saveFailed": "Could not save the WhatsApp connection.",
+      "notConnected": "This account has no QR-connected WhatsApp session. Connect one first.",
+      "notOpenwa": "This account is not connected through QR (OpenWA).",
+      "phoneInvalid": "Enter the full phone number with its country code.",
+      "disconnectFailed": "Could not remove the session from the OpenWA gateway. Try again."
     }
   }
 }

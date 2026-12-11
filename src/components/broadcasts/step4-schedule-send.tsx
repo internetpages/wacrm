@@ -15,10 +15,12 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { ArrowLeft, Send, Loader2, Users, Save } from 'lucide-react';
+import { ArrowLeft, Send, Loader2, Users, Save, AlertTriangle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 interface Step4Props {
+  /** OpenWA (QR) account: consent warning and server-side pacing note. */
+  openwa?: boolean;
   name: string;
   onNameChange: (name: string) => void;
   template: MessageTemplate;
@@ -28,9 +30,12 @@ interface Step4Props {
   onBack: () => void;
   isProcessing: boolean;
   progress: number;
+  /** Send stays off until the account's channel is known (Meta loop vs OpenWA hand-off). */
+  sendDisabled?: boolean;
 }
 
 export function Step4ScheduleSend({
+  openwa = false,
   name,
   onNameChange,
   template,
@@ -40,6 +45,7 @@ export function Step4ScheduleSend({
   onBack,
   isProcessing,
   progress,
+  sendDisabled = false,
 }: Step4Props) {
   const t = useTranslations('Broadcasts.wizard');
   const [showConfirm, setShowConfirm] = useState(false);
@@ -78,6 +84,19 @@ export function Step4ScheduleSend({
           {t('scheduleSend.subtitle')}
         </p>
       </div>
+
+      {openwa && (
+        <div
+          role="note"
+          className="flex gap-2 rounded-xl border border-yellow-500/20 bg-yellow-500/10 p-3 text-sm text-yellow-400"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-medium">{t('scheduleSend.openwaWarning')}</p>
+            <p className="text-xs">{t('scheduleSend.openwaPacing')}</p>
+          </div>
+        </div>
+      )}
 
       {/* Broadcast Name */}
       <div>
@@ -169,7 +188,7 @@ export function Step4ScheduleSend({
           <DialogTrigger
             render={
               <Button
-                disabled={!name.trim() || isProcessing}
+                disabled={!name.trim() || isProcessing || sendDisabled}
                 className="bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               />
             }

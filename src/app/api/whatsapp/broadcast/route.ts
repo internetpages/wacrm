@@ -139,6 +139,17 @@ export async function POST(request: Request) {
       )
     }
 
+    // OpenWA accounts never use this per-batch Meta send loop: their
+    // broadcasts go to OpenWA's paced bulk send from the server (resume
+    // route / public API). The channel comes off the row just read, so a
+    // config read error has already failed the request above.
+    if (config.channel === 'openwa') {
+      return NextResponse.json(
+        { error: t('broadcast.openwaServerDelivery'), code: 'openwa_server_delivery' },
+        { status: 409 }
+      )
+    }
+
     const accessToken = decrypt(config.access_token)
 
     // Load the template row once so sendTemplateMessage can build

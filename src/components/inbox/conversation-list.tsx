@@ -7,9 +7,9 @@ import {
   matchesContactFilters,
   normalizeConversations,
 } from "@/lib/inbox/conversations";
-import { applyInboxFilter, type InboxFilter } from "@/lib/inbox/inbox-filters";
+import { applyInboxFilter, inboxFiltersFor, type InboxFilter } from "@/lib/inbox/inbox-filters";
 import { cn } from "@/lib/utils";
-import type { Conversation, ConversationStatus, Tag } from "@/types";
+import type { Conversation, ConversationStatus, Tag, WhatsAppChannel } from "@/types";
 import { Search, ChevronDown, X } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
@@ -37,6 +37,8 @@ interface ConversationListProps {
    */
   resyncToken?: number;
   initialFilter?: InboxFilter;
+  /** The account's WhatsApp channel; OpenWA hides the 24h-window filters. */
+  channel?: WhatsAppChannel;
 }
 
 const STATUS_COLORS: Record<ConversationStatus, string> = {
@@ -53,22 +55,31 @@ export function ConversationList({
   onConversationsLoaded,
   resyncToken = 0,
   initialFilter = "all",
+  channel = "meta",
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
-  
-  const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => [
-    { label: t("filterAll"), value: "all" },
-    { label: t("filterUnread"), value: "unread" },
-    { label: t("filterWaiting"), value: "waiting" },
-    { label: t("filterUnassigned"), value: "unassigned" },
-    { label: t("filterExpiring"), value: "expiring" },
-    { label: t("filterOpen"), value: "open" },
-    { label: t("filterPending"), value: "pending" },
-    { label: t("filterClosed"), value: "closed" },
-  ], [t]);
+
+  const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => {
+    const allowed = inboxFiltersFor(channel);
+    return [
+      { label: t("filterAll"), value: "all" as const },
+      { label: t("filterUnread"), value: "unread" as const },
+      { label: t("filterWaiting"), value: "waiting" as const },
+      { label: t("filterUnassigned"), value: "unassigned" as const },
+      { label: t("filterExpiring"), value: "expiring" as const },
+      { label: t("filterOpen"), value: "open" as const },
+      { label: t("filterPending"), value: "pending" as const },
+      { label: t("filterClosed"), value: "closed" as const },
+    ].filter((o) => allowed.includes(o.value));
+  }, [t, channel]);
 
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<InboxFilter>(initialFilter);
+  const [selectedFilter, setFilter] = useState<InboxFilter>(initialFilter);
+  // The channel loads after mount; a window filter picked (or deep-linked)
+  // before it arrived falls back to "all" on an OpenWA account.
+  const filter: InboxFilter = inboxFiltersFor(channel).includes(selectedFilter)
+    ? selectedFilter
+    : "all";
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {

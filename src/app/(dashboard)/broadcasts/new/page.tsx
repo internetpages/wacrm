@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { toast } from 'sonner';
-import { MessageTemplate } from '@/types';
+import { MessageTemplate, type WhatsAppChannel } from '@/types';
+import { getAccountChannel } from '@/lib/openwa/account';
 import { Step1ChooseTemplate } from '@/components/broadcasts/step1-choose-template';
 import { Step2SelectAudience } from '@/components/broadcasts/step2-select-audience';
 import { Step3Personalize } from '@/components/broadcasts/step3-personalize';
@@ -45,12 +46,29 @@ export default function NewBroadcastPage() {
   >({});
   const [headerMediaUrl, setHeaderMediaUrl] = useState('');
   const [name, setName] = useState('');
+  // OpenWA (QR) accounts: saved-message wording, a consent warning, and a
+  // server-side paced send instead of this tab's send loop.
+  // Null until read: Send stays disabled, since a guessed 'meta' would run
+  // this tab's send loop for an OpenWA account.
+  const [channel, setChannel] = useState<WhatsAppChannel | null>(null);
+  const openwa = channel === 'openwa';
+
+  useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    void getAccountChannel(createClient(), accountId).then((next) => {
+      if (!cancelled) setChannel(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId]);
 
   async function handleSend() {
-    if (!template) return;
+    if (!template || channel === null) return;
 
     try {
-      const { broadcastId, interruption } = await createAndSendBroadcast({
+      const { broadcastId, interruption, error } = await createAndSendBroadcast({
         name,
         template,
         audience: {
@@ -62,9 +80,13 @@ export default function NewBroadcastPage() {
         },
         variables,
         headerMediaUrl,
+        channel,
       });
       if (interruption === 'lease_lost') toast.warning(t('toastSendTakenOver'));
       if (interruption === 'lease_error') toast.error(t('toastSendInterrupted'));
+      if (interruption === 'openwa_start_failed') {
+        toast.error(t('toastOpenwaStartFailed', { error: error ?? '' }));
+      }
       router.push(`/broadcasts/${broadcastId}`);
     } catch (err) {
       // Previously swallowed with console.error — the wizard would
@@ -192,6 +214,7 @@ export default function NewBroadcastPage() {
         >
           {currentStep === 0 && (
             <Step1ChooseTemplate
+              openwa={openwa}
               selectedTemplate={template}
               onSelect={setTemplate}
               onNext={() => setCurrentStep(1)}
@@ -219,6 +242,7 @@ export default function NewBroadcastPage() {
           )}
           {currentStep === 3 && template && (
             <Step4ScheduleSend
+              openwa={openwa}
               name={name}
               onNameChange={setName}
               template={template}
@@ -228,6 +252,7 @@ export default function NewBroadcastPage() {
               onBack={() => setCurrentStep(2)}
               isProcessing={isProcessing}
               progress={progress}
+              sendDisabled={channel === null}
             />
           )}
         </div>

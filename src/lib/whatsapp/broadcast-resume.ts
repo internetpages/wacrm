@@ -18,7 +18,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { BroadcastError, type BroadcastPlan } from '@/lib/whatsapp/broadcast-core';
+import {
+  BroadcastError,
+  requireOpenwaSession,
+  type BroadcastPlan,
+} from '@/lib/whatsapp/broadcast-core';
 import { DELIVERY_LOCK_STALE_MS } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { chunk } from '@/lib/supabase/paged-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -252,6 +256,17 @@ export async function planBroadcastResume(
     );
   }
 
+  if (config.channel === 'openwa') {
+    return planOpenwaResume(db, accountId, broadcastId, {
+      templateName: broadcast.template_name,
+      templateLanguage: resolvedTemplate.language,
+      hasTemplate: resolvedTemplate.row !== null,
+      slice,
+      remaining,
+      unsendable: unsendable.length,
+    });
+  }
+
   const plan: BroadcastPlan = {
     broadcastId,
     templateName: broadcast.template_name,
@@ -270,6 +285,76 @@ export async function planBroadcastResume(
   };
 
   return { plan, remaining, unsendable: unsendable.length };
+}
+
+/**
+ * The OpenWA side of {@link planBroadcastResume}. The Meta credentials are
+ * never decrypted. The OpenWA delivery picks up pending recipients not yet
+ * in a batch (one chunk per pass; the cron submits the rest), so a failed
+ * recipient being retried is put back to `pending` here (its batch columns
+ * cleared; its chunk and attempt numbers kept, so its next batch id is new).
+ */
+async function planOpenwaResume(
+  db: SupabaseClient,
+  accountId: string,
+  broadcastId: string,
+  a: {
+    templateName: string;
+    templateLanguage: string;
+    hasTemplate: boolean;
+    slice: RecipientRow[];
+    remaining: number;
+    unsendable: number;
+  }
+): Promise<ResumePlan> {
+  if (!a.hasTemplate) {
+    throw new BroadcastError(
+      'template_not_found',
+      `Template "${a.templateName}" was not found. On a QR-connected (OpenWA) number a broadcast sends the text of a saved template.`,
+      400
+    );
+  }
+  await requireOpenwaSession(db, accountId);
+
+  for (const ids of chunk(a.slice.map((row) => row.id))) {
+    const { error } = await db
+      .from('broadcast_recipients')
+      .update({
+        status: 'pending',
+        error_message: null,
+        openwa_batch_id: null,
+        openwa_chat_id: null,
+        openwa_text: null,
+        openwa_submitted_at: null,
+      })
+      .in('id', ids)
+      .eq('status', 'failed');
+    if (error) {
+      console.error('[broadcast-resume] openwa retry reset failed:', error.message);
+      throw new BroadcastError('internal', 'Failed to prepare recipients', 500);
+    }
+  }
+
+  return {
+    plan: {
+      broadcastId,
+      templateName: a.templateName,
+      templateLanguage: a.templateLanguage,
+      phoneNumberId: '',
+      accessToken: '',
+      templateRow: null,
+      planned: a.slice.map((row) => ({
+        recipientRowId: row.id,
+        phone: sanitizePhoneForMeta(contactPhone(row) ?? ''),
+        params: [],
+      })),
+      rejected: 0,
+      channel: 'openwa',
+      accountId,
+    },
+    remaining: a.remaining,
+    unsendable: a.unsendable,
+  };
 }
 
 /**

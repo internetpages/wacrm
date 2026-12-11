@@ -158,6 +158,11 @@ export async function POST() {
       )
     }
 
+    // OpenWA accounts keep templates locally; there is no Meta catalog.
+    if (config.channel === 'openwa') {
+      return NextResponse.json({ error: t('templates.metaOnlyOpenwa') }, { status: 400 })
+    }
+
     if (!config.waba_id) {
       return NextResponse.json(
         {

@@ -26,8 +26,10 @@ import {
   isRecipientNotAllowedError,
 } from '@/lib/whatsapp/phone-utils';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
-import type { MessageTemplate } from '@/types';
+import type { MessageTemplate, WhatsAppChannel } from '@/types';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
+import { deliverOpenwaBroadcast } from '@/lib/openwa/broadcast';
+import { loadOpenwaSession, OpenwaNotConnectedError } from '@/lib/openwa/account';
 
 /** Thrown by createBroadcast on a caller-visible failure; route maps it. */
 export class BroadcastError extends Error {
@@ -71,6 +73,46 @@ export interface BroadcastPlan {
   planned: PlannedRecipient[];
   /** Phones rejected up front (invalid E.164) — counted as failed. */
   rejected: number;
+  /**
+   * The account's transport, read off the same `whatsapp_config` row as
+   * the credentials. 'openwa' plans carry no Meta credentials
+   * (`accessToken` is '') and are delivered by OpenWA's paced bulk send.
+   * Absent means Meta.
+   */
+  channel?: WhatsAppChannel;
+  /** Set on 'openwa' plans: the account the broadcast belongs to. */
+  accountId?: string;
+}
+
+/**
+ * Refuse up front (409) when the account's OpenWA session is not ready,
+ * rather than accepting a broadcast that cannot be submitted.
+ */
+export async function requireOpenwaSession(
+  db: SupabaseClient,
+  accountId: string
+): Promise<void> {
+  try {
+    await loadOpenwaSession(db, accountId);
+  } catch (err) {
+    if (err instanceof OpenwaNotConnectedError) {
+      throw new BroadcastError(
+        'not_connected',
+        'The WhatsApp number is not connected. Reconnect it in Settings, then try again.',
+        409
+      );
+    }
+    throw err;
+  }
+}
+
+/** Thrown when an OpenWA broadcast's template has no local body to send. */
+function openwaTemplateMissing(templateName: string): BroadcastError {
+  return new BroadcastError(
+    'template_not_found',
+    `Template "${templateName}" was not found. On a QR-connected (OpenWA) number a broadcast sends the text of a saved template.`,
+    400
+  );
 }
 
 export interface CreatedBroadcastPlan extends BroadcastPlan {
@@ -125,7 +167,10 @@ export async function createBroadcast(
       400
     );
   }
-  const accessToken = decrypt(config.access_token);
+  // An OpenWA account never has its (possibly leftover) Meta token
+  // decrypted: nothing on that path talks to Meta.
+  const openwa = config.channel === 'openwa';
+  const accessToken = openwa ? '' : decrypt(config.access_token);
 
   // Template row (once) for header/button components; guard a
   // malformed local row rather than N identical opaque failures.
@@ -143,6 +188,10 @@ export async function createBroadcast(
     );
   }
   const templateRow = resolvedTemplate.row;
+  if (openwa) {
+    if (!templateRow) throw openwaTemplateMissing(templateName);
+    await requireOpenwaSession(db, accountId);
+  }
 
   // Resolve each recipient to a contact. Invalid phones are dropped
   // (counted as rejected) rather than aborting the whole broadcast.
@@ -247,6 +296,7 @@ export async function createBroadcast(
     planned,
     rejected,
     duplicates: resolved.length - deduped.length,
+    ...(openwa ? { channel: 'openwa' as const, accountId } : {}),
   };
 }
 
@@ -267,6 +317,19 @@ export async function deliverBroadcast(
   db: SupabaseClient,
   plan: BroadcastPlan
 ): Promise<void> {
+  if (plan.channel === 'openwa') {
+    // Paced server-side bulk send (design spec §5.6.1). It submits the
+    // broadcast's outstanding recipients; per-recipient results arrive
+    // later (batch reconciliation on the cron, message.ack/failed).
+    if (!plan.accountId) throw new Error('OpenWA broadcast plan has no accountId');
+    await deliverOpenwaBroadcast(db, {
+      accountId: plan.accountId,
+      broadcastId: plan.broadcastId,
+    });
+    await finalizeOpenwaBroadcastStatus(db, plan.broadcastId);
+    return;
+  }
+
   for (const recipient of plan.planned) {
     const variants = phoneVariants(recipient.phone);
     let sentMessageId: string | null = null;
@@ -361,4 +424,26 @@ export async function finalizeBroadcastStatus(
       updated_at: new Date().toISOString(),
     })
     .eq('id', broadcastId);
+}
+
+/**
+ * {@link finalizeBroadcastStatus} for an OpenWA broadcast: recipients
+ * deferred by OpenWA's daily pacing cap are still to be sent (the cron
+ * resubmits them), so the campaign stays `sending` while any remain.
+ */
+export async function finalizeOpenwaBroadcastStatus(
+  db: SupabaseClient,
+  broadcastId: string
+): Promise<void> {
+  const { count, error } = await db
+    .from('broadcast_recipients')
+    .select('id', { count: 'exact', head: true })
+    .eq('broadcast_id', broadcastId)
+    .eq('status', 'deferred');
+  if (error) {
+    console.error('[broadcast-core] deferred count failed:', error.message);
+    return;
+  }
+  if ((count ?? 0) > 0) return;
+  await finalizeBroadcastStatus(db, broadcastId);
 }

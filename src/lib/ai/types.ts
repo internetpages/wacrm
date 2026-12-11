@@ -6,7 +6,41 @@
 // whether the account is on OpenAI or Anthropic.
 // ============================================================
 
-export type AiProvider = 'openai' | 'anthropic' | 'openai_compatible'
+export const AI_PROVIDERS = [
+  'openai',
+  'anthropic',
+  'deepseek',
+  'gemini',
+  'openrouter',
+  'openai_compatible',
+] as const
+
+export type AiProvider = (typeof AI_PROVIDERS)[number]
+
+/** Providers that can embed the knowledge base. Independent of the chat
+ *  provider: a DeepSeek or Anthropic account can still embed with an
+ *  OpenAI or Gemini key. */
+export const EMBEDDINGS_PROVIDERS = ['openai', 'gemini'] as const
+
+export type EmbeddingsProvider = (typeof EMBEDDINGS_PROVIDERS)[number]
+
+export function isEmbeddingsProvider(value: unknown): value is EmbeddingsProvider {
+  return typeof value === 'string' && (EMBEDDINGS_PROVIDERS as readonly string[]).includes(value)
+}
+
+/** Providers whose API can transcribe audio with the account's own key
+ *  (voice notes, migration 068). Pure so the Setup UI can use it too. */
+export const AUDIO_PROVIDERS: readonly AiProvider[] = ['gemini', 'openai']
+
+/** True when this provider can transcribe voice notes. */
+export function providerSupportsAudio(provider: AiProvider): boolean {
+  return AUDIO_PROVIDERS.includes(provider)
+}
+
+/** Narrow untrusted input (a request body field) to a known provider. */
+export function isAiProvider(value: unknown): value is AiProvider {
+  return typeof value === 'string' && (AI_PROVIDERS as readonly string[]).includes(value)
+}
 
 /**
  * Account AI setup, decrypted and ready to use. Produced by
@@ -31,6 +65,11 @@ export interface AiConfig {
    *  knowledge base is embedded and semantic retrieval turns on; when
    *  null, retrieval falls back to lexical full-text search. */
   embeddingsApiKey: string | null
+  /** Which API `embeddingsApiKey` belongs to (OpenAI or Gemini). */
+  embeddingsProvider: EmbeddingsProvider
+  /** Transcribe inbound voice notes with this key so the bot can answer
+   *  them. Only takes effect for providers with an audio API. */
+  transcribeVoiceNotes: boolean
 }
 
 /** A single conversation turn in the shape both providers accept. */

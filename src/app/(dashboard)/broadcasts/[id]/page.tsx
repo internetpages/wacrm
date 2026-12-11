@@ -124,6 +124,8 @@ const RECIPIENT_STATUSES: readonly RecipientStatus[] = [
   'read',
   'replied',
   'failed',
+  // OpenWA pacing cap (migration 062); never present on Meta broadcasts.
+  'deferred',
 ];
 
 /**

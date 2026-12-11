@@ -15,6 +15,8 @@ import {
 import { buildMetaTemplatePayload } from '@/lib/whatsapp/template-components'
 import { ensureMediaHeaderHandle } from '@/lib/whatsapp/template-header-handle'
 import { normalizeStatus } from '@/lib/whatsapp/template-status-normalize'
+import { toOpenwaTemplatePayload } from '@/lib/whatsapp/template-openwa'
+import { getAccountChannel } from '@/lib/openwa/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 
@@ -137,6 +139,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: t('templates.invalidJsonBody') }, { status: 400 })
     }
 
+    // OpenWA accounts (spec 5.6): no Meta approval. The template is a
+    // saved text snippet with variables — body only, no header media or
+    // buttons — stored as APPROVED and never sent to Meta.
+    const openwa = (await getAccountChannel(supabase, accountId)) === 'openwa'
+    if (openwa) payload = toOpenwaTemplatePayload(payload)
+
     if (payload.category === 'Authentication') {
       return NextResponse.json(
         {
@@ -176,6 +184,24 @@ export async function POST(request: Request) {
       )
     }
     const existingDraftId = existing?.id ?? null
+
+    if (openwa) {
+      const { data: row, error: saveErr } = await saveTemplateRow(
+        supabase,
+        existingDraftId,
+        userId,
+        buildTemplateRow(accountId, payload, {
+          status: 'APPROVED',
+          metaTemplateId: null,
+          submissionError: null,
+        }),
+      )
+      if (saveErr) {
+        console.error('Error saving OpenWA template:', saveErr.message)
+        return NextResponse.json({ error: t('templates.submitFailed') }, { status: 500 })
+      }
+      return NextResponse.json({ success: true, template: row, dry_run: false })
+    }
 
     const dryRun =
       process.env.WHATSAPP_TEMPLATES_DRY_RUN === 'true' ||

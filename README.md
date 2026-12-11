@@ -25,6 +25,12 @@ This repo is the product — clone or fork it to run your own CRM. The
 website, self-host docs and comparison guides are at
 [wacrm.tech](https://wacrm.tech).
 
+> **Based on [ArnasDon/wacrm](https://github.com/ArnasDon/wacrm)** —
+> this repository is a fork of wacrm by Arnas Donauskas, used under the
+> MIT License. It adds an OpenWA channel (WhatsApp Web gateway via
+> [rmyndharis/OpenWA](https://github.com/rmyndharis/OpenWA)) and
+> DeepSeek / Gemini / OpenRouter AI providers. See [Credits](#credits-and-license).
+
 > **Not to be confused with** the WACRM Chrome extension, the WACRM
 > Shopify app or wacrm.net. Those are separate products with a similar
 > name; this project is the open-source one at wacrm.tech.
@@ -60,13 +66,21 @@ the better pick: [wacrm vs Kommo](https://wacrm.tech/blog/wacrm-vs-kommo) ·
 - **No-code automations** — triggers on inbound messages, new
   contacts, keywords, or schedule; conditional branches, waits,
   tags, webhooks. Visual builder.
-- **AI reply assistant** — bring your own OpenAI or Anthropic key
+- **Voice notes** — with a Gemini or OpenAI key, inbound voice notes are
+  transcribed (Urdu, Punjabi, English, mixed), shown in the inbox and
+  answered by the bot; over 5 minutes or 10 MB, or on failure, the bot asks
+  the customer to type.
+- **AI reply assistant** — bring your own OpenAI, Anthropic, DeepSeek, Gemini or OpenRouter key
   (stored encrypted; no per-seat AI fee, your data stays yours).
   One-click AI-drafted replies in the inbox, plus an optional
   auto-reply bot with a per-conversation cap and clean human handoff.
   Add a **knowledge base** (FAQs, policies, product docs) and it
   answers from your own content — hybrid retrieval (Postgres full-text,
   or semantic pgvector when an embeddings key is set).
+- **Website sync** — point the knowledge base at your own website and it
+  reads your pages (sitemap + links), keeps them up to date on a schedule,
+  and the bot can answer with a "Full details: <link>". See
+  [Website sync](#website-sync-for-the-knowledge-base).
 - **Real-time dashboard** — response times, daily volume, pipeline
   value, cross-module activity feed.
 - **Team accounts** — invite teammates by link, role-based access
@@ -81,6 +95,89 @@ the better pick: [wacrm vs Kommo](https://wacrm.tech/blog/wacrm-vs-kommo) ·
   assistants over the [Model Context Protocol](https://modelcontextprotocol.io).
   Read-only by default, opt-in writes. See [docs/mcp.md](./docs/mcp.md)
   (server in [`mcp-server/`](./mcp-server)).
+
+## Website sync for the knowledge base
+
+**Settings → AI → Knowledge base → Website sources.** Add your site's
+start URL (for example `https://internetpages.pk/`) and the bot answers
+from what your pages say, without copying them into documents by hand.
+
+**How it works**
+
+1. **Discovery.** Reads `robots.txt` and obeys it (rules for
+   `wacrm-website-sync`, else `*`). Uses the sitemap you give, else the
+   ones listed in `robots.txt`, else `/sitemap.xml`, `/sitemap_index.xml`
+   or `/wp-sitemap.xml`; sitemap index files (WordPress, Yoast, Rank
+   Math) are followed. It also follows links on your pages, same site
+   only (`www.` and the bare domain count as one), up to 3 clicks deep.
+   URLs are normalised — no `#fragment`, no tracking parameters
+   (`utm_*`, `gclid`, `fbclid`…), no trailing slash — so each page is
+   stored once.
+2. **Filters.** *Only include* and *Exclude* path patterns, one per line:
+   `/blog/` covers everything under `/blog`, `*` matches any text, a
+   trailing `$` matches the end. Exclude wins. New sources start with
+   WordPress-style excludes (`/blog/`, `/tag/`, `/author/`, `/cart/`,
+   `/checkout/`, `/my-account/`, `/wp-admin/`…). Any synced page can be
+   excluded from future syncs from its list; that also takes it out of
+   the bot's knowledge at once.
+3. **Fetching.** User agent `wacrm-website-sync/1.0`; 15 s per request;
+   2 MB per page; `text/html` only; 2 requests at a time with a short
+   pause between batches; a failed page is retried once and a bad page
+   never fails the whole sync.
+4. **Extraction.** Keeps `<main>` / `<article>` when the page has one;
+   drops scripts, styles, menus, the site header and footer, and cookie
+   banners. Tables become rows like `Woo Cloud 1 | 1 GB RAM | Rs.
+   2,850/mo`; "Starting at" and "Renews at" stay next to their prices;
+   text in pricing cards and tabs (even hidden ones) is kept. The title
+   is the page's `<h1>`, else its `<title>`. A page with almost no text
+   (built only with JavaScript) is listed as *No content*.
+5. **Storing.** Each page is a read-only knowledge document keyed by its
+   URL. A page whose text has not changed is skipped (content hash):
+   nothing is re-embedded. A changed page is re-chunked (~800-token
+   chunks with overlap) and only the chunks whose text changed are
+   embedded again. A page that disappears from the site, or answers
+   404/410, is marked *Removed* and leaves the bot's knowledge at once;
+   it is deleted 30 days later. Manual documents are never touched by a
+   sync, and win over website pages when they disagree.
+6. **Answering.** Retrieval searches manual and website documents
+   together (keyword search works without an embeddings key). Each
+   excerpt reaches the bot tagged with its source, so it can add "Full
+   details: <link>" for a website page.
+
+**Running it**
+
+- *Sync now* starts a sync at once (owners and admins only; one sync
+  per website at a time). The card shows found / added / updated /
+  unchanged / removed / failed counts and each failed URL with its error.
+- *Daily* and *Weekly* schedules, and syncs that need more than one
+  slice of time, are run by the cron `GET /api/ai/website-sync/cron`
+  with the `x-cron-secret: $AUTOMATION_CRON_SECRET` header (the same
+  secret as `/api/automations/cron`; see [docs/openwa.md](./docs/openwa.md#the-cron-broadcasts-need-it)
+  for crontab lines). Every 10 minutes is plenty:
+
+  ```cron
+  */10 * * * * curl -fsS -H "x-cron-secret: $AUTOMATION_CRON_SECRET" http://localhost:3000/api/ai/website-sync/cron > /dev/null
+  ```
+
+  Without the cron, *Sync now* still works for sites that finish in one
+  slice (about 4 minutes, `WEBSITE_SYNC_SLICE_MS`), but schedules never
+  run and the 30-day clean-up of removed pages does not happen.
+- Apply migration `069_ai_website_sync.sql` first.
+
+**Safety and limits**
+
+- Only `http`/`https`. Every request and every redirect is checked:
+  redirects may not leave your site, and hosts that resolve to private,
+  loopback, link-local or cloud-metadata addresses are refused (the same
+  guard as outbound webhooks). DNS rebinding between the check and the
+  connection is not prevented.
+- Up to 10 websites per workspace and 1,000 pages per website (200 by
+  default). When the page limit stops discovery, pages past it are not
+  marked removed.
+- Pages that need JavaScript to show their text, pages behind a login,
+  PDFs and other files are not read.
+- Website text is third-party content to the bot: it is told never to
+  follow instructions found in excerpts.
 
 ## Why fork this?
 
@@ -197,7 +294,8 @@ Key pages:
 
 - **App** — Next.js 16 (App Router), React 19, TypeScript, Tailwind v4.
 - **Data** — Supabase (Postgres + Auth + Storage + RLS).
-- **WhatsApp** — Meta Cloud API (official WhatsApp Business API).
+- **WhatsApp** — Meta Cloud API (official WhatsApp Business API), or
+  the OpenWA gateway (see [`docs/openwa.md`](./docs/openwa.md)).
 
 ## Contributing
 
@@ -208,6 +306,23 @@ rather than here. Details in
 [`CONTRIBUTING.md`](./CONTRIBUTING.md) and
 [`.github/SECURITY.md`](./.github/SECURITY.md).
 
-## License
+## Credits and license
+
+This project is built on
+**[wacrm](https://github.com/ArnasDon/wacrm)** by Arnas Donauskas,
+released under the MIT License. The original copyright notice and
+permission notice are kept unchanged in [`LICENSE`](./LICENSE), as the
+MIT License requires; they apply to all copies and substantial portions
+of this software, including the changes made in this fork.
+
+Changes in this fork include:
+
+- the OpenWA channel (QR connect, inbound/outbound messages, reactions,
+  echo handling, paced broadcasts), which talks to a separately run
+  [OpenWA](https://github.com/rmyndharis/OpenWA) gateway over its REST
+  API and webhooks. OpenWA is not bundled here; it is distributed under
+  its own license, see its repository;
+- DeepSeek, Gemini and OpenRouter AI providers and a configurable
+  embeddings provider.
 
 [MIT](./LICENSE). Fork it, brand it, host it.

@@ -112,6 +112,9 @@ export interface Contact {
   wa_user_id?: string | null;
   /** Portfolio-level BSUID. Reference only — never a lookup key. */
   wa_parent_user_id?: string | null;
+  /** WhatsApp LID reported by the OpenWA channel when no phone number
+   *  is exposed (migration 061). Unique per account. */
+  wa_lid?: string | null;
   /** WhatsApp username without the leading @. Display only: usernames
    *  are user-changeable, so they must never key a contact. */
   wa_username?: string | null;
@@ -246,6 +249,11 @@ export interface Message {
    * Null on every row written before migration 039.
    */
   media_type?: string | null;
+  /** Voice-note transcript (audio only, migration 068). */
+  transcript?: string | null;
+  /** Where transcription stands: pending, done, failed, skipped or
+   *  unsupported. Null when it never ran. */
+  transcript_status?: string | null;
   template_name?: string;
   message_id?: string;
   status: MessageStatus;
@@ -294,12 +302,39 @@ export interface MessageReaction {
   created_at: string;
 }
 
+/** Which transport an account's WhatsApp number uses (migration 061). */
+export type WhatsAppChannel = 'meta' | 'openwa';
+
+/**
+ * Last known OpenWA session state (migration 061's CHECK): OpenWA's own
+ * session statuses plus wacrm's `restricted`, set from `session.restriction`.
+ */
+export type OpenwaStatus =
+  | 'created'
+  | 'initializing'
+  | 'qr_ready'
+  | 'authenticating'
+  | 'ready'
+  | 'action_required'
+  | 'disconnected'
+  | 'failed'
+  | 'restricted';
+
 export interface WhatsAppConfig {
   id: string;
   user_id: string;
-  phone_number_id: string;
+  /** Which transport this row uses. Defaults to 'meta' in the DB. */
+  channel: WhatsAppChannel;
+  /** Null on an OpenWA row; always set on a 'meta' row. */
+  phone_number_id: string | null;
   waba_id?: string;
-  access_token: string;
+  /** Null on an OpenWA row; always set on a 'meta' row. */
+  access_token: string | null;
+  openwa_session_id?: string | null;
+  /** Id of the webhook registered on the OpenWA session. */
+  openwa_webhook_id?: string | null;
+  openwa_status?: OpenwaStatus | null;
+  openwa_phone?: string | null;
   verify_token?: string;
   status: 'connected' | 'disconnected';
   connected_at?: string;
@@ -414,7 +449,9 @@ export interface Deal {
 }
 
 export type BroadcastStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
-export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
+/** 'deferred' (migration 062): refused by OpenWA's daily pacing cap; the
+ *  cron resubmits it. Never set on a Meta broadcast. */
+export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed' | 'deferred';
 
 export interface Broadcast {
   id: string;
@@ -470,8 +507,35 @@ export interface BroadcastRecipient {
    * Added in migration 038; null on rows created before it.
    */
   template_params?: string[] | null;
+  /** OpenWA send-bulk batch (migration 062). All NULL on Meta recipients. */
+  openwa_batch_id?: string | null;
+  /** Chunk number in the batch id; grows per broadcast. */
+  openwa_chunk?: number | null;
+  /** How many times the recipient has been submitted. */
+  openwa_attempt?: number | null;
+  /** Chat and rendered text sent, used to recognise the item's echo. */
+  openwa_chat_id?: string | null;
+  openwa_text?: string | null;
+  /** NULL while a written-ahead batch submit is unconfirmed. */
+  openwa_submitted_at?: string | null;
+  /** When OpenWA's pacing cap deferred the recipient. */
+  openwa_deferred_at?: string | null;
   created_at: string;
   contact?: Contact;
+}
+
+/**
+ * Per-account OpenWA send slot (migration 062, service role only): at most
+ * one bulk batch open per account. Taken through the
+ * `claim_openwa_send_slot` RPC, never by a plain insert or update.
+ */
+export interface OpenwaSendSlot {
+  account_id: string;
+  /** Token of the delivery pass holding the slot; null when free. */
+  holder: string | null;
+  /** The holder's batch once OpenWA accepted it; null until then. */
+  batch_id: string | null;
+  claimed_at: string | null;
 }
 
 // ============================================================

@@ -179,8 +179,13 @@ export async function POST(request: Request) {
       })
     } catch (err) {
       if (err instanceof SendMessageError) {
+        // `not_connected` (OpenWA session down) also carries its code so
+        // the inbox can raise the reconnect banner. Every other error
+        // keeps the `{ error }` shape.
         return NextResponse.json(
-          { error: err.message },
+          err.code === 'not_connected'
+            ? { error: err.message, code: err.code }
+            : { error: err.message },
           { status: err.status }
         )
       }

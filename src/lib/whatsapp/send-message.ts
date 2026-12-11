@@ -49,6 +49,13 @@ import {
   templateContentText,
   templateHeaderMediaUrl,
 } from '@/lib/whatsapp/template-body';
+import { getAccountChannel, OpenwaNotConnectedError } from '@/lib/openwa/account';
+import { adoptEchoRow } from '@/lib/openwa/sent-row';
+import {
+  openwaSendInteractive,
+  openwaSendMedia,
+  openwaSendText,
+} from '@/lib/openwa/send';
 
 export const MEDIA_KINDS = ['image', 'video', 'document', 'audio'] as const;
 export const VALID_MESSAGE_TYPES = [
@@ -95,7 +102,7 @@ export interface SendMessageParams {
 export interface SendMessageResult {
   /** Our `messages.id` (the persisted row). */
   messageId: string;
-  /** Meta's `wamid` for the delivered message. */
+  /** Meta's `wamid` (or the OpenWA message id) for the delivered message. */
   whatsappMessageId: string;
 }
 
@@ -238,58 +245,13 @@ export async function sendMessageToConversation(
 
   const contact = conversation.contact;
 
-  // A contact is addressable by phone number OR by business-scoped user
-  // ID. Meta withholds the phone number for a customer who has adopted
-  // a WhatsApp username, so those contacts carry only a BSUID and are
-  // reached through Meta's `recipient` field instead of `to` (issue
-  // #519). Phone stays preferred when we have one: only it supports the
-  // trunk-prefix variant retry below.
-  const resolvedTarget = resolveContactSendTarget(contact);
-  if (!resolvedTarget) {
-    throw new SendMessageError(
-      'bad_request',
-      contact?.phone
-        ? 'Invalid phone number format'
-        : 'Contact has no phone number or WhatsApp user ID',
-      400
-    );
-  }
-  const sendTarget = resolvedTarget.target;
-  const hasValidPhone = resolvedTarget.isPhone;
-  const sanitizedPhone = hasValidPhone ? sendTarget : '';
-
-  // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-
-  if (configError || !config) {
-    throw new SendMessageError(
-      'whatsapp_not_configured',
-      'WhatsApp not configured. Please set up your WhatsApp integration first.',
-      400
-    );
-  }
-
-  const accessToken = decrypt(config.access_token);
-
-  // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
-  if (isLegacyFormat(config.access_token)) {
-    void db
-      .from('whatsapp_config')
-      .update({ access_token: encrypt(accessToken) })
-      .eq('id', config.id)
-      .then(({ error }: { error: { message: string } | null }) => {
-        if (error) {
-          console.warn(
-            '[send-message] access_token GCM upgrade failed:',
-            error.message
-          );
-        }
-      });
-  }
+  // The account's channel decides the transport. OpenWA accounts skip
+  // every Meta-only step (address resolution, credential load/decrypt,
+  // phone-variant retry) and share the reply/template resolution and
+  // persistence below.
+  const channel = await getAccountChannel(db, accountId);
+  const meta =
+    channel === 'meta' ? await loadMetaSendContext(db, accountId, contact) : null;
 
   // Resolve the reply target to its Meta message_id. The parent must
   // belong to this same conversation — otherwise a caller could quote
@@ -343,117 +305,142 @@ export async function sendMessageToConversation(
     sendLanguage = resolved.language;
   }
 
-  const attempt = async (phone: string): Promise<string> => {
-    if (messageType === 'template') {
-      const result = await sendTemplateMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
-        to: phone,
-        templateName: templateName!,
-        language: sendLanguage,
-        template: templateRow ?? undefined,
-        messageParams: templateMessageParams ?? undefined,
-        params: templateParams || [],
-        contextMessageId,
-      });
-      return result.messageId;
-    }
-    if (isMediaKind) {
-      const result = await sendMediaMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
-        to: phone,
-        kind: messageType as MediaKind,
-        link: mediaUrl!,
-        caption: contentText || undefined,
-        filename: filename || undefined,
-        contextMessageId,
-      });
-      return result.messageId;
-    }
-    if (messageType === 'interactive') {
-      const p = interactivePayload!;
-      if (p.kind === 'buttons') {
-        const result = await sendInteractiveButtons({
+  let waMessageId = '';
+  // OpenWA sends an interactive message as a numbered text menu; that
+  // menu text is what the customer saw, so it is what we persist.
+  let openwaMenuText: string | null = null;
+  if (!meta) {
+    const sent = await sendViaOpenwa(db, accountId, {
+      conversationId,
+      contact,
+      messageType,
+      contentText,
+      mediaUrl,
+      filename,
+      templateName,
+      templateRow,
+      templateParams,
+      templateMessageParams,
+      interactivePayload,
+      replyToExternalId: contextMessageId,
+    });
+    waMessageId = sent.messageId;
+    openwaMenuText = sent.menuText;
+  } else {
+    const { config, accessToken, sendTarget, hasValidPhone, sanitizedPhone } =
+      meta;
+
+    const attempt = async (phone: string): Promise<string> => {
+      if (messageType === 'template') {
+        const result = await sendTemplateMessage({
           phoneNumberId: config.phone_number_id,
           accessToken,
           to: phone,
-          bodyText: p.body,
-          headerText: p.header || undefined,
-          footerText: p.footer || undefined,
-          buttons: p.buttons,
+          templateName: templateName!,
+          language: sendLanguage,
+          template: templateRow ?? undefined,
+          messageParams: templateMessageParams ?? undefined,
+          params: templateParams || [],
           contextMessageId,
         });
         return result.messageId;
       }
-      const result = await sendInteractiveList({
+      if (isMediaKind) {
+        const result = await sendMediaMessage({
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+          to: phone,
+          kind: messageType as MediaKind,
+          link: mediaUrl!,
+          caption: contentText || undefined,
+          filename: filename || undefined,
+          contextMessageId,
+        });
+        return result.messageId;
+      }
+      if (messageType === 'interactive') {
+        const p = interactivePayload!;
+        if (p.kind === 'buttons') {
+          const result = await sendInteractiveButtons({
+            phoneNumberId: config.phone_number_id,
+            accessToken,
+            to: phone,
+            bodyText: p.body,
+            headerText: p.header || undefined,
+            footerText: p.footer || undefined,
+            buttons: p.buttons,
+            contextMessageId,
+          });
+          return result.messageId;
+        }
+        const result = await sendInteractiveList({
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+          to: phone,
+          bodyText: p.body,
+          buttonLabel: p.button_label,
+          headerText: p.header || undefined,
+          footerText: p.footer || undefined,
+          sections: p.sections,
+          contextMessageId,
+        });
+        return result.messageId;
+      }
+      const result = await sendTextMessage({
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
-        bodyText: p.body,
-        buttonLabel: p.button_label,
-        headerText: p.header || undefined,
-        footerText: p.footer || undefined,
-        sections: p.sections,
+        text: contentText!,
         contextMessageId,
       });
       return result.messageId;
-    }
-    const result = await sendTextMessage({
-      phoneNumberId: config.phone_number_id,
-      accessToken,
-      to: phone,
-      text: contentText!,
-      contextMessageId,
-    });
-    return result.messageId;
-  };
+    };
 
-  // Send via Meta — retry across phone-number variants if Meta rejects
-  // with "recipient not in allowed list"; persist a working variant
-  // back to the contact so the next send goes straight through.
-  let waMessageId = '';
-  let workingPhone = sendTarget;
-  try {
-    // Variants only make sense for a phone number — a BSUID is opaque
-    // and has exactly one correct form, so it gets a single attempt.
-    const variants = hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
-    let lastError: unknown = null;
+    // Send via Meta — retry across phone-number variants if Meta rejects
+    // with "recipient not in allowed list"; persist a working variant
+    // back to the contact so the next send goes straight through.
+    let workingPhone = sendTarget;
+    try {
+      // Variants only make sense for a phone number — a BSUID is opaque
+      // and has exactly one correct form, so it gets a single attempt.
+      const variants = hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
+      let lastError: unknown = null;
 
-    for (const variant of variants) {
-      try {
-        waMessageId = await attempt(variant);
-        workingPhone = variant;
-        lastError = null;
-        break;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!isRecipientNotAllowedError(message)) {
-          throw err;
+      for (const variant of variants) {
+        try {
+          waMessageId = await attempt(variant);
+          workingPhone = variant;
+          lastError = null;
+          break;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!isRecipientNotAllowedError(message)) {
+            throw err;
+          }
+          lastError = err;
+          console.warn(
+            `[send-message] variant "${variant}" rejected by Meta, trying next…`
+          );
         }
-        lastError = err;
-        console.warn(
-          `[send-message] variant "${variant}" rejected by Meta, trying next…`
-        );
       }
+
+      if (lastError) throw lastError;
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unknown Meta API error';
+      console.error('[send-message] Meta send failed for all variants:', message);
+      throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
     }
 
-    if (lastError) throw lastError;
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Unknown Meta API error';
-    console.error('[send-message] Meta send failed for all variants:', message);
-    throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
-  }
-
-  if (hasValidPhone && workingPhone !== sanitizedPhone) {
-    console.log(
-      `[send-message] Auto-corrected contact phone: ${sanitizedPhone} → ${workingPhone}`
-    );
-    await db
-      .from('contacts')
-      .update({ phone: workingPhone })
-      .eq('id', contact.id);
+    if (hasValidPhone && workingPhone !== sanitizedPhone) {
+      console.log(
+        `[send-message] Auto-corrected contact phone: ${sanitizedPhone} → ${workingPhone}`
+      );
+      await db
+        .from('contacts')
+        .update({ phone: workingPhone })
+        .eq('id', contact.id);
+    }
   }
 
   // Persist the sent message. Field names MUST match the messages
@@ -468,7 +455,7 @@ export async function sendMessageToConversation(
   // Inbox rendering an empty bubble — issue #483.
   const persistedText =
     messageType === 'interactive'
-      ? interactivePayload!.body
+      ? (openwaMenuText ?? interactivePayload!.body)
       : messageType === 'template'
         ? templateContentText(
             templateRow,
@@ -477,27 +464,35 @@ export async function sendMessageToConversation(
           )
         : (contentText ?? null);
 
-  const { data: messageRecord, error: msgError } = await db
-    .from('messages')
-    .insert({
-      conversation_id: conversationId,
-      sender_type: 'agent',
-      sender_id: senderId ?? null,
-      content_type: messageType,
-      content_text: persistedText,
-      media_url:
-        messageType === 'template'
-          ? templateHeaderMediaUrl(templateRow, templateMessageParams)
-          : mediaUrl || null,
-      template_name: templateName || null,
-      interactive_payload:
-        messageType === 'interactive' ? interactivePayload : null,
-      message_id: waMessageId,
-      status: 'sent',
-      reply_to_message_id: replyToMessageId || null,
-    })
-    .select()
-    .single();
+  const sentRow = {
+    conversation_id: conversationId,
+    sender_type: 'agent',
+    sender_id: senderId ?? null,
+    content_type: messageType,
+    content_text: persistedText,
+    media_url:
+      messageType === 'template'
+        ? templateHeaderMediaUrl(templateRow, templateMessageParams)
+        : mediaUrl || null,
+    template_name: templateName || null,
+    interactive_payload:
+      messageType === 'interactive' ? interactivePayload : null,
+    message_id: waMessageId,
+    status: 'sent',
+    reply_to_message_id: replyToMessageId || null,
+  };
+  const inserted = await db.from('messages').insert(sentRow).select().single();
+  let messageRecord = inserted.data;
+  let msgError = inserted.error;
+  // OpenWA: the message.sent echo may have stored this id first (see
+  // adoptEchoRow); the send went out, so take that row over.
+  if (msgError && channel === 'openwa') {
+    const adopted = await adoptEchoRow(db, sentRow, msgError);
+    if (adopted) {
+      messageRecord = adopted;
+      msgError = null;
+    }
+  }
 
   if (msgError) {
     console.error('[send-message] error inserting sent message:', msgError);
@@ -548,4 +543,166 @@ export async function sendMessageToConversation(
   }
 
   return { messageId: messageRecord.id, whatsappMessageId: waMessageId };
+}
+
+/**
+ * Meta-only preamble of the send: resolve the contact's Meta address and
+ * load + decrypt the account's Cloud API credentials. Moved verbatim out
+ * of `sendMessageToConversation` so OpenWA accounts can skip it.
+ */
+async function loadMetaSendContext(
+  db: SupabaseClient,
+  accountId: string,
+  contact: Parameters<typeof resolveContactSendTarget>[0]
+) {
+  // A contact is addressable by phone number OR by business-scoped user
+  // ID. Meta withholds the phone number for a customer who has adopted
+  // a WhatsApp username, so those contacts carry only a BSUID and are
+  // reached through Meta's `recipient` field instead of `to` (issue
+  // #519). Phone stays preferred when we have one: only it supports the
+  // trunk-prefix variant retry below.
+  const resolvedTarget = resolveContactSendTarget(contact);
+  if (!resolvedTarget) {
+    throw new SendMessageError(
+      'bad_request',
+      contact?.phone
+        ? 'Invalid phone number format'
+        : 'Contact has no phone number or WhatsApp user ID',
+      400
+    );
+  }
+  const sendTarget = resolvedTarget.target;
+  const hasValidPhone = resolvedTarget.isPhone;
+  const sanitizedPhone = hasValidPhone ? sendTarget : '';
+
+  // WhatsApp config, account-scoped.
+  const { data: config, error: configError } = await db
+    .from('whatsapp_config')
+    .select('*')
+    .eq('account_id', accountId)
+    .single();
+
+  if (configError || !config) {
+    throw new SendMessageError(
+      'whatsapp_not_configured',
+      'WhatsApp not configured. Please set up your WhatsApp integration first.',
+      400
+    );
+  }
+
+  const accessToken = decrypt(config.access_token);
+
+  // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
+  if (isLegacyFormat(config.access_token)) {
+    void db
+      .from('whatsapp_config')
+      .update({ access_token: encrypt(accessToken) })
+      .eq('id', config.id)
+      .then(({ error }: { error: { message: string } | null }) => {
+        if (error) {
+          console.warn(
+            '[send-message] access_token GCM upgrade failed:',
+            error.message
+          );
+        }
+      });
+  }
+
+  return { config, accessToken, sendTarget, hasValidPhone, sanitizedPhone };
+}
+
+/**
+ * Send through the account's OpenWA session. Templates go out as their
+ * rendered body text (OpenWA has no template approval); interactive
+ * payloads go out as a numbered text menu. Returns the OpenWA message
+ * id, plus the menu text for interactive sends so it can be persisted.
+ */
+async function sendViaOpenwa(
+  db: SupabaseClient,
+  accountId: string,
+  a: {
+    conversationId: string;
+    contact: { phone?: string | null; wa_lid?: string | null };
+    messageType: string;
+    contentText?: string | null;
+    mediaUrl?: string | null;
+    filename?: string | null;
+    templateName?: string | null;
+    templateRow: MessageTemplate | null;
+    templateParams?: string[];
+    templateMessageParams?: unknown;
+    interactivePayload?: InteractiveMessagePayload | null;
+    replyToExternalId?: string;
+  }
+): Promise<{ messageId: string; menuText: string | null }> {
+  const contact = {
+    phone: a.contact?.phone ?? null,
+    wa_lid: a.contact?.wa_lid ?? null,
+  };
+  if (!(contact.phone ?? '').replace(/\D/g, '') && !contact.wa_lid) {
+    throw new SendMessageError(
+      'bad_request',
+      'Contact has no phone number or WhatsApp user ID',
+      400
+    );
+  }
+
+  let templateText: string | null = null;
+  if (a.messageType === 'template') {
+    templateText = templateContentText(
+      a.templateRow,
+      templateBodyParams(a.templateParams, a.templateMessageParams),
+      a.contentText
+    );
+    if (!templateText) {
+      throw new SendMessageError(
+        'bad_request',
+        `Template "${a.templateName}" has no local body to send on this WhatsApp number.`,
+        400
+      );
+    }
+  }
+
+  const isMediaKind = (MEDIA_KINDS as readonly string[]).includes(a.messageType);
+
+  try {
+    if (a.messageType === 'interactive') {
+      const r = await openwaSendInteractive(db, {
+        accountId,
+        contact,
+        conversationId: a.conversationId,
+        payload: a.interactivePayload!,
+      });
+      return { messageId: r.messageId, menuText: r.contentText };
+    }
+    if (isMediaKind) {
+      const messageId = await openwaSendMedia(db, {
+        accountId,
+        contact,
+        kind: a.messageType as MediaKind,
+        url: a.mediaUrl!,
+        caption: a.contentText || undefined,
+        filename: a.filename || undefined,
+      });
+      return { messageId, menuText: null };
+    }
+    const messageId = await openwaSendText(db, {
+      accountId,
+      contact,
+      text: templateText ?? a.contentText!,
+      replyToExternalId: a.replyToExternalId,
+    });
+    return { messageId, menuText: null };
+  } catch (err) {
+    if (err instanceof OpenwaNotConnectedError) {
+      throw new SendMessageError(
+        'not_connected',
+        'WhatsApp number is not connected',
+        409
+      );
+    }
+    const message = err instanceof Error ? err.message : 'Unknown OpenWA error';
+    console.error('[send-message] OpenWA send failed:', message);
+    throw new SendMessageError('openwa_error', `OpenWA error: ${message}`, 502);
+  }
 }

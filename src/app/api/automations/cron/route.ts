@@ -8,6 +8,24 @@ import {
   resumePendingExecution,
 } from '@/lib/automations/engine'
 import type { AutomationContext } from '@/lib/automations/engine'
+import {
+  reconcileOpenwaBroadcasts,
+  type OpenwaBroadcastReconcileSummary,
+} from '@/lib/openwa/broadcast-reconcile'
+
+/**
+ * OpenWA broadcasts (no batch webhook exists): read open send-bulk
+ * batches, and resubmit pacing-deferred recipients once a day. A failure
+ * here is logged and never blocks the automation drain.
+ */
+async function openwaBroadcastStep(): Promise<OpenwaBroadcastReconcileSummary | null> {
+  try {
+    return await reconcileOpenwaBroadcasts(supabaseAdmin())
+  } catch (err) {
+    console.error('[cron] OpenWA broadcast reconcile failed:', err instanceof Error ? err.message : err)
+    return null
+  }
+}
 
 /**
  * Drain due `automation_pending_executions` rows. Meant to be hit
@@ -51,7 +69,10 @@ export async function GET(request: Request) {
     .limit(50)
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  if (!due || due.length === 0) return NextResponse.json({ processed: 0, expired, requeued })
+  if (!due || due.length === 0) {
+    const openwaBroadcasts = await openwaBroadcastStep()
+    return NextResponse.json({ processed: 0, expired, requeued, openwaBroadcasts })
+  }
 
   let processed = 0
   for (const row of due) {
@@ -75,5 +96,6 @@ export async function GET(request: Request) {
     processed++
   }
 
-  return NextResponse.json({ processed, expired, requeued })
+  const openwaBroadcasts = await openwaBroadcastStep()
+  return NextResponse.json({ processed, expired, requeued, openwaBroadcasts })
 }

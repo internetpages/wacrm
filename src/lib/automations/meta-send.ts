@@ -18,6 +18,10 @@ import {
 } from '@/lib/whatsapp/template-body'
 import { supabaseAdmin } from './admin-client'
 import { getT } from '@/lib/i18n/translate'
+import { getAccountChannel } from '@/lib/openwa/account'
+import { openwaSendText } from '@/lib/openwa/send'
+import { insertSentRow } from '@/lib/openwa/sent-row'
+import type { MessageTemplate } from '@/types'
 
 const t = getT('LibErrors')
 
@@ -126,7 +130,7 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
   // new tenancy column.
   const { data: contact, error: contactErr } = await db
     .from('contacts')
-    .select('id, phone, wa_user_id')
+    .select('id, phone, wa_user_id, wa_lid')
     .eq('id', input.contactId)
     .eq('account_id', input.accountId)
     .maybeSingle()
@@ -138,86 +142,113 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
   // conversation-scope.ts (GHSA-m4fx-g6pr-hrw8).
   await assertConversationInAccount(db, input.conversationId, input.accountId)
 
-  // Phone number, or the business-scoped user ID when Meta has never
-  // given us a number for this customer (issue #519).
-  const sendTarget = resolveContactSendTarget(contact)
-  if (!sendTarget) {
-    throw new Error(
-      t('send.noWhatsAppAddress', { phone: contact.phone || t('send.none') })
-    )
-  }
-  const sanitized = sendTarget.target
-
-  const { data: config, error: configErr } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', input.accountId)
-    .single()
-  if (configErr || !config) {
-    throw new Error(t('send.notConfigured'))
-  }
-
-  const accessToken = decrypt(config.access_token)
-
-  // Local template row. A missing row is fine: the send still goes
-  // out, we just can't reconstruct the text the customer saw.
-  const templateRow =
-    input.kind === 'template'
-      ? (
-          await resolveTemplateRow(
-            db,
-            input.accountId,
-            input.templateName,
-            input.language,
-          )
-        ).row
-      : null
-
-  const attempt = async (phone: string): Promise<string> => {
+  let templateRow: MessageTemplate | null = null
+  let waMessageId = ''
+  const channel = await getAccountChannel(db, input.accountId)
+  if (channel === 'openwa') {
+    // OpenWA has no approved templates: the locally rendered body goes
+    // out as plain text, so a template with no local body can't be sent.
+    let text: string
     if (input.kind === 'template') {
-      const r = await sendTemplateMessage({
+      templateRow = (
+        await resolveTemplateRow(db, input.accountId, input.templateName, input.language)
+      ).row
+      const rendered = templateContentText(templateRow, input.params ?? [])
+      if (!rendered) {
+        throw new Error(
+          `Template "${input.templateName}" has no local body to send on this WhatsApp number`,
+        )
+      }
+      text = rendered
+    } else {
+      text = input.text
+    }
+    waMessageId = await openwaSendText(db, {
+      accountId: input.accountId,
+      contact,
+      text,
+    })
+  } else {
+    // Phone number, or the business-scoped user ID when Meta has never
+    // given us a number for this customer (issue #519).
+    const sendTarget = resolveContactSendTarget(contact)
+    if (!sendTarget) {
+      throw new Error(
+        t('send.noWhatsAppAddress', { phone: contact.phone || t('send.none') })
+      )
+    }
+    const sanitized = sendTarget.target
+
+    const { data: config, error: configErr } = await db
+      .from('whatsapp_config')
+      .select('*')
+      .eq('account_id', input.accountId)
+      .single()
+    if (configErr || !config) {
+      throw new Error(t('send.notConfigured'))
+    }
+
+    const accessToken = decrypt(config.access_token)
+
+    // Local template row. A missing row is fine: the send still goes
+    // out, we just can't reconstruct the text the customer saw.
+    templateRow =
+      input.kind === 'template'
+        ? (
+            await resolveTemplateRow(
+              db,
+              input.accountId,
+              input.templateName,
+              input.language,
+            )
+          ).row
+        : null
+
+    const attempt = async (phone: string): Promise<string> => {
+      if (input.kind === 'template') {
+        const r = await sendTemplateMessage({
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+          to: phone,
+          templateName: input.templateName,
+          language: input.language,
+          template: templateRow ?? undefined,
+          params: input.params,
+        })
+        return r.messageId
+      }
+      const r = await sendTextMessage({
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
-        templateName: input.templateName,
-        language: input.language,
-        template: templateRow ?? undefined,
-        params: input.params,
+        text: input.text,
       })
       return r.messageId
     }
-    const r = await sendTextMessage({
-      phoneNumberId: config.phone_number_id,
-      accessToken,
-      to: phone,
-      text: input.text,
-    })
-    return r.messageId
-  }
 
-  // Same phone-variant retry as /api/whatsapp/send — Meta sandbox and
-  // numbers registered with/without a trunk 0 both require this to
-  // reliably land a message.
-  const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized]
-  let workingPhone = sanitized
-  let waMessageId = ''
-  let lastError: unknown = null
-  for (const v of variants) {
-    try {
-      waMessageId = await attempt(v)
-      workingPhone = v
-      lastError = null
-      break
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (!isRecipientNotAllowedError(msg)) throw err
-      lastError = err
+    // Same phone-variant retry as /api/whatsapp/send — Meta sandbox and
+    // numbers registered with/without a trunk 0 both require this to
+    // reliably land a message.
+    const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized]
+    let workingPhone = sanitized
+    let lastError: unknown = null
+    for (const v of variants) {
+      try {
+        waMessageId = await attempt(v)
+        workingPhone = v
+        lastError = null
+        break
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (!isRecipientNotAllowedError(msg)) throw err
+        lastError = err
+      }
     }
-  }
-  if (lastError) throw lastError
+    if (lastError) throw lastError
 
-  if (sendTarget.isPhone && workingPhone !== sanitized) {
-    await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
+    if (sendTarget.isPhone && workingPhone !== sanitized) {
+      await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
+    }
   }
 
   // Persist the sent message so it appears in the inbox with a real
@@ -233,7 +264,7 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
       : templateContentText(templateRow, input.params ?? [])
   const template_name = input.kind === 'template' ? input.templateName : null
 
-  const { error: msgErr } = await db.from('messages').insert({
+  const sentRow = {
     conversation_id: input.conversationId,
     sender_type: 'bot',
     content_type,
@@ -242,7 +273,8 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     template_name,
     message_id: waMessageId,
     status: 'sent',
-  })
+  }
+  const msgErr = await insertSentRow(db, sentRow, channel)
   if (msgErr) {
     // Meta already has the message; record the DB error but don't pretend
     // the send failed. The engine wraps this in a log line.

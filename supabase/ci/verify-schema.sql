@@ -12,6 +12,8 @@
 -- build the schema", not a spec of it — asserting every column here
 -- would just be the migrations restated in a second place, drifting.
 DO $$
+DECLARE
+  guard_outcome TEXT;
 BEGIN
   -- The core tables, from 001.
   IF to_regclass('public.messages') IS NULL THEN
@@ -161,6 +163,128 @@ BEGIN
   END IF;
   IF has_function_privilege('anon', 'public.dashboard_overview(integer,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'anon can execute dashboard_overview — migration 059 grants are wrong';
+  END IF;
+
+  -- 061 (OpenWA channel). Every statement is guarded, so a typo'd name
+  -- would apply as a silent no-op; the secrets tables must also stay
+  -- closed to members (RLS on, no policies).
+  IF (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'whatsapp_config'
+      AND column_name IN ('channel', 'openwa_session_id', 'openwa_webhook_id',
+                          'openwa_status', 'openwa_phone')
+  ) <> 5 THEN
+    RAISE EXCEPTION 'whatsapp_config OpenWA columns are missing — migration 061 did not apply';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'whatsapp_config_meta_credentials_check'
+  ) THEN
+    RAISE EXCEPTION 'whatsapp_config_meta_credentials_check is missing — migration 061 did not apply';
+  END IF;
+  IF to_regclass('public.idx_contacts_account_wa_lid') IS NULL THEN
+    RAISE EXCEPTION 'idx_contacts_account_wa_lid is missing — migration 061 did not apply';
+  END IF;
+  IF to_regclass('public.openwa_session_secrets') IS NULL
+     OR to_regclass('public.openwa_menu_prompts') IS NULL THEN
+    RAISE EXCEPTION 'openwa_session_secrets / openwa_menu_prompts are missing — migration 061 did not apply';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('openwa_session_secrets', 'openwa_menu_prompts')
+  ) OR EXISTS (
+    SELECT 1 FROM pg_class
+    WHERE oid IN ('public.openwa_session_secrets'::regclass, 'public.openwa_menu_prompts'::regclass)
+      AND NOT relrowsecurity
+  ) THEN
+    RAISE EXCEPTION 'OpenWA service-only tables must have RLS enabled and no policies — migration 061';
+  END IF;
+
+  -- 062 (paced OpenWA broadcasts). The batch columns are guarded with
+  -- IF NOT EXISTS, and the status CHECK is dropped and re-added, so a
+  -- typo'd constraint name would leave 'deferred' rejected.
+  IF (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'broadcast_recipients'
+      AND column_name IN ('openwa_batch_id', 'openwa_chunk', 'openwa_attempt', 'openwa_chat_id',
+                          'openwa_text', 'openwa_submitted_at', 'openwa_deferred_at')
+  ) <> 7 THEN
+    RAISE EXCEPTION 'broadcast_recipients OpenWA columns are missing — migration 062 did not apply';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'broadcast_recipients_status_check'
+      AND conrelid = 'public.broadcast_recipients'::regclass
+      AND pg_get_constraintdef(oid) LIKE '%deferred%'
+  ) THEN
+    RAISE EXCEPTION 'broadcast_recipients_status_check does not allow deferred — migration 062 did not apply';
+  END IF;
+  IF to_regclass('public.idx_broadcast_recipients_openwa_open') IS NULL
+     OR to_regclass('public.idx_broadcast_recipients_openwa_deferred') IS NULL
+     OR to_regclass('public.idx_broadcast_recipients_openwa_echo') IS NULL THEN
+    RAISE EXCEPTION 'broadcast_recipients OpenWA indexes are missing — migration 062 did not apply';
+  END IF;
+  IF to_regclass('public.openwa_send_slots') IS NULL
+     OR to_regprocedure('public.claim_openwa_send_slot(uuid,text,timestamptz,timestamptz,timestamptz)') IS NULL THEN
+    RAISE EXCEPTION 'openwa_send_slots / claim_openwa_send_slot are missing — migration 062 did not apply';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'openwa_send_slots')
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.openwa_send_slots'::regclass) THEN
+    RAISE EXCEPTION 'openwa_send_slots must have RLS enabled and no policies — migration 062';
+  END IF;
+  IF has_function_privilege('anon', 'public.claim_openwa_send_slot(uuid,text,timestamptz,timestamptz,timestamptz)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.claim_openwa_send_slot(uuid,text,timestamptz,timestamptz,timestamptz)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'claim_openwa_send_slot must be service-role only — migration 062';
+  END IF;
+
+  -- 063 (explicit Data API grants). Newer Supabase stacks no longer
+  -- grant the API roles anything on new public tables, so without 063
+  -- every migration applies and the app still cannot read a row.
+  IF NOT has_table_privilege('authenticated', 'public.profiles', 'SELECT')
+     OR NOT has_table_privilege('service_role', 'public.accounts', 'SELECT') THEN
+    RAISE EXCEPTION 'API roles lack table grants — migration 063 did not apply';
+  END IF;
+  IF has_column_privilege('authenticated', 'public.notifications', 'title', 'UPDATE')
+     OR has_table_privilege('authenticated', 'public.pending_message_statuses', 'SELECT') THEN
+    RAISE EXCEPTION 'the 027/054 table restrictions were lost — migration 063';
+  END IF;
+
+  -- 066 (channel / openwa_* columns are server-only). Existence, then the
+  -- guard itself: as the browser role, inserting an OpenWA row must be
+  -- refused by the trigger (its own message, before RLS), while a plain
+  -- Meta row gets past the trigger and is stopped by RLS instead (no
+  -- auth.uid() here). Both inserts fail, so nothing is written.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'enforce_whatsapp_config_channel_columns'
+      AND tgrelid = 'public.whatsapp_config'::regclass
+      AND NOT tgisinternal
+  ) THEN
+    RAISE EXCEPTION 'enforce_whatsapp_config_channel_columns trigger is missing — migration 066 did not apply';
+  END IF;
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    INSERT INTO public.whatsapp_config (account_id, user_id, channel, openwa_session_id)
+    VALUES (gen_random_uuid(), gen_random_uuid(), 'openwa', 'verify-schema-guard');
+    guard_outcome := 'inserted';
+  EXCEPTION WHEN OTHERS THEN
+    guard_outcome := SQLERRM;
+  END;
+  IF guard_outcome NOT LIKE '%set by the server only%' THEN
+    RESET ROLE;
+    RAISE EXCEPTION 'authenticated could insert an OpenWA whatsapp_config row (%) — migration 066', guard_outcome;
+  END IF;
+  BEGIN
+    INSERT INTO public.whatsapp_config (account_id, user_id, phone_number_id, access_token)
+    VALUES (gen_random_uuid(), gen_random_uuid(), 'verify-schema', 'verify-schema');
+    guard_outcome := 'inserted';
+  EXCEPTION WHEN OTHERS THEN
+    guard_outcome := SQLERRM;
+  END;
+  RESET ROLE;
+  IF guard_outcome LIKE '%set by the server only%' THEN
+    RAISE EXCEPTION 'the 066 guard refuses a plain Meta whatsapp_config insert — migration 066';
   END IF;
 
   RAISE NOTICE 'schema verification passed';

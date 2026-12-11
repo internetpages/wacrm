@@ -3,7 +3,7 @@ import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
 import { generateReply } from './generate'
-import { buildSystemPrompt } from './defaults'
+import { buildSystemPrompt, VOICE_NOTE_REPLY } from './defaults'
 import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
@@ -12,6 +12,8 @@ import {
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import { getAccountChannel } from '@/lib/openwa/account'
+import { openwaSendTyping } from '@/lib/openwa/send'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
 interface DispatchArgs {
@@ -26,6 +28,13 @@ interface DispatchArgs {
    *  a typing indicator (which also marks it read) is shown while the
    *  reply is generated. Optional so older callers keep working. */
   inboundMessageId?: string
+  /** What arrived. `voice` is a voice note that could not be
+   *  transcribed (provider without audio, toggle off, too long/big,
+   *  failure or no speech): it gets the fixed `VOICE_NOTE_REPLY` asking
+   *  the customer to type, with no LLM call. A transcribed voice note
+   *  arrives as `text` — its transcript is already on the message row.
+   *  Defaults to `text`. */
+  inboundKind?: 'text' | 'voice'
 }
 
 /**
@@ -56,6 +65,7 @@ export async function dispatchInboundToAiReply(
     contactId,
     configOwnerUserId,
     inboundMessageId,
+    inboundKind = 'text',
   } = args
 
   try {
@@ -93,8 +103,13 @@ export async function dispatchInboundToAiReply(
     // below (this read can race a concurrent inbound).
     if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
 
-    const messages = await buildConversationContext(db, conversationId)
-    if (messages.length === 0) return
+    // A voice note has no text to build context from; it gets the fixed
+    // reply below, so only a text inbound needs the conversation.
+    const messages =
+      inboundKind === 'voice'
+        ? []
+        : await buildConversationContext(db, conversationId)
+    if (inboundKind === 'text' && messages.length === 0) return
 
     // Account-wide throttle on the shared BYO key. The per-conversation
     // cap bounds one thread; this bounds a burst across many threads (a
@@ -112,6 +127,23 @@ export async function dispatchInboundToAiReply(
       return
     }
 
+    if (inboundKind === 'voice') {
+      // This voice note has no transcript (see `transcribeVoiceNote`).
+      // Rather than go silent, ask the customer to type: no LLM call, no usage row, but the same
+      // newer-inbound check and reply-slot claim as a generated reply,
+      // so a run of voice notes can't spend more than the cap.
+      await claimSlotAndSend(db, {
+        accountId,
+        conversationId,
+        contactId,
+        configOwnerUserId,
+        inboundMessageId,
+        maxReplies: config.autoReplyMaxPerConversation,
+        text: VOICE_NOTE_REPLY,
+      })
+      return
+    }
+
     // Every gate has passed — we're committed to attempting a reply, so
     // show the customer "typing…" (and mark their message read) while the
     // retrieval + LLM round trips run. Meta clears the indicator after
@@ -119,7 +151,7 @@ export async function dispatchInboundToAiReply(
     // nothing to undo on the handoff / no-text path. Strictly
     // best-effort: a failed indicator must never cost us the reply.
     if (inboundMessageId) {
-      await showTypingIndicator(db, accountId, inboundMessageId)
+      await showTypingIndicator(db, accountId, contactId, inboundMessageId)
     }
 
     // Ground the reply in the account's knowledge base (best-effort).
@@ -184,46 +216,74 @@ export async function dispatchInboundToAiReply(
       return
     }
 
-    if (
-      inboundMessageId &&
-      (await hasNewerInbound(db, conversationId, inboundMessageId))
-    ) {
-      return
-    }
-
-    // Atomically claim a reply slot: the cap check + increment happen in
-    // one UPDATE, so concurrent inbounds can never overshoot the cap. If
-    // another inbound just took the last slot, `claimed` is false and we
-    // skip the send. (We consume a slot slightly before the send lands —
-    // fail-safe: under-reply rather than over-reply.)
-    const { data: claimed, error: claimErr } = await db.rpc(
-      'claim_ai_reply_slot',
-      {
-        conversation_id: conversationId,
-        max_replies: config.autoReplyMaxPerConversation,
-      },
-    )
-    if (claimErr) {
-      // A real error here (vs. losing the cap race) is almost always a
-      // deploy issue — e.g. `claim_ai_reply_slot` not EXECUTE-able by the
-      // service role, or the migration not applied. Log it loudly: a
-      // silent return makes "auto-reply never fires" undiagnosable.
-      console.error('[ai auto-reply] claim_ai_reply_slot failed:', claimErr)
-      return
-    }
-    if (claimed !== true) return
-
-    await engineSendText({
+    await claimSlotAndSend(db, {
       accountId,
-      userId: configOwnerUserId,
       conversationId,
       contactId,
+      configOwnerUserId,
+      inboundMessageId,
+      maxReplies: config.autoReplyMaxPerConversation,
       text,
-      aiGenerated: true,
     })
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
   }
+}
+
+/**
+ * The last step of every auto-reply: stand down if a newer inbound
+ * arrived (its own run answers it), claim a reply slot, then send.
+ */
+async function claimSlotAndSend(
+  db: ReturnType<typeof supabaseAdmin>,
+  args: {
+    accountId: string
+    conversationId: string
+    contactId: string
+    configOwnerUserId: string
+    inboundMessageId?: string
+    maxReplies: number
+    text: string
+  },
+): Promise<void> {
+  const { accountId, conversationId, contactId, inboundMessageId } = args
+  if (
+    inboundMessageId &&
+    (await hasNewerInbound(db, conversationId, inboundMessageId))
+  ) {
+    return
+  }
+
+  // Atomically claim a reply slot: the cap check + increment happen in
+  // one UPDATE, so concurrent inbounds can never overshoot the cap. If
+  // another inbound just took the last slot, `claimed` is false and we
+  // skip the send. (We consume a slot slightly before the send lands —
+  // fail-safe: under-reply rather than over-reply.)
+  const { data: claimed, error: claimErr } = await db.rpc(
+    'claim_ai_reply_slot',
+    {
+      conversation_id: conversationId,
+      max_replies: args.maxReplies,
+    },
+  )
+  if (claimErr) {
+    // A real error here (vs. losing the cap race) is almost always a
+    // deploy issue — e.g. `claim_ai_reply_slot` not EXECUTE-able by the
+    // service role, or the migration not applied. Log it loudly: a
+    // silent return makes "auto-reply never fires" undiagnosable.
+    console.error('[ai auto-reply] claim_ai_reply_slot failed:', claimErr)
+    return
+  }
+  if (claimed !== true) return
+
+  await engineSendText({
+    accountId,
+    userId: args.configOwnerUserId,
+    conversationId,
+    contactId,
+    text: args.text,
+    aiGenerated: true,
+  })
 }
 
 async function hasNewerInbound(
@@ -250,9 +310,24 @@ async function hasNewerInbound(
 async function showTypingIndicator(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
+  contactId: string,
   inboundMessageId: string,
 ): Promise<void> {
   try {
+    if ((await getAccountChannel(db, accountId)) === 'openwa') {
+      // OpenWA types into the chat, so it needs the contact's address
+      // rather than the inbound message id.
+      const { data: contact } = await db
+        .from('contacts')
+        .select('phone, wa_lid')
+        .eq('id', contactId)
+        .eq('account_id', accountId)
+        .maybeSingle()
+      if (contact) {
+        await openwaSendTyping(db, { accountId, contact })
+      }
+      return
+    }
     const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
       db,
       accountId,

@@ -22,6 +22,7 @@ import {
   BroadcastError,
   deliverBroadcast,
   finalizeBroadcastStatus,
+  finalizeOpenwaBroadcastStatus,
 } from '@/lib/whatsapp/broadcast-core';
 import {
   claimBroadcastDelivery,
@@ -107,8 +108,12 @@ export async function POST(
           '[broadcast-resume] delivery threw:',
           err instanceof Error ? err.message : err
         );
-        // Don't leave it mid-flight — settle whatever did land.
-        await finalizeBroadcastStatus(admin, id).catch(() => {});
+        // Don't leave it mid-flight — settle whatever did land. An OpenWA
+        // broadcast with pacing-deferred recipients stays open.
+        await (plan.channel === 'openwa'
+          ? finalizeOpenwaBroadcastStatus(admin, id)
+          : finalizeBroadcastStatus(admin, id)
+        ).catch(() => {});
       } finally {
         await releaseBroadcastDelivery(admin, id);
       }

@@ -26,8 +26,9 @@ import {
 } from '@/components/ui/select';
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
+import { AiWebsiteSourcesCard } from './ai-website-sources';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
-import type { AiProvider } from '@/lib/ai/types';
+import { providerSupportsAudio, type AiProvider, type EmbeddingsProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import { useTranslations } from 'next-intl';
@@ -42,11 +43,17 @@ const HANDOFF_QUEUE = '__queue__';
 const PROVIDER_LABEL: Record<Exclude<AiProvider, 'openai_compatible'>, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic (Claude)',
+  deepseek: 'DeepSeek',
+  gemini: 'Google Gemini',
+  openrouter: 'OpenRouter',
 };
 
 const KEY_PLACEHOLDER: Record<AiProvider, string> = {
   openai: 'sk-...',
   anthropic: 'sk-ant-...',
+  deepseek: 'sk-...',
+  gemini: 'AIza...',
+  openrouter: 'sk-or-...',
   openai_compatible: 'your-api-key',
 };
 
@@ -71,9 +78,15 @@ export function AiConfig() {
   const [embeddingsKey, setEmbeddingsKey] = useState('');
   const [embeddingsKeyEdited, setEmbeddingsKeyEdited] = useState(false);
   const [hasStoredEmbeddingsKey, setHasStoredEmbeddingsKey] = useState(false);
+  const [embeddingsProvider, setEmbeddingsProvider] = useState<EmbeddingsProvider>('openai');
+  // The provider as last saved — a switch away from it needs re-indexing.
+  const [savedEmbeddingsProvider, setSavedEmbeddingsProvider] =
+    useState<EmbeddingsProvider>('openai');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [isActive, setIsActive] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
+  // Voice-note transcription (migration 068): on by default.
+  const [transcribeVoiceNotes, setTranscribeVoiceNotes] = useState(true);
   const [maxPerConversation, setMaxPerConversation] = useState(3);
   // Empty string = leave unassigned (shared queue).
   const [handoffAgentId, setHandoffAgentId] = useState('');
@@ -102,6 +115,7 @@ export function AiConfig() {
         setSystemPrompt(data.system_prompt ?? '');
         setIsActive(data.is_active);
         setAutoReplyEnabled(data.auto_reply_enabled);
+        setTranscribeVoiceNotes(data.transcribe_voice_notes !== false);
         setMaxPerConversation(data.auto_reply_max_per_conversation ?? 3);
         setHandoffAgentId(data.handoff_agent_id ?? '');
         setHasStoredKey(Boolean(data.has_key));
@@ -110,6 +124,10 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(Boolean(data.has_embeddings_key));
         setEmbeddingsKey(data.has_embeddings_key ? MASKED_KEY : '');
         setEmbeddingsKeyEdited(false);
+        const storedEmbeddingsProvider: EmbeddingsProvider =
+          data.embeddings_provider === 'gemini' ? 'gemini' : 'openai';
+        setEmbeddingsProvider(storedEmbeddingsProvider);
+        setSavedEmbeddingsProvider(storedEmbeddingsProvider);
       }
     } catch {
       toast.error(t('loadFailed'));
@@ -133,11 +151,20 @@ export function AiConfig() {
   const handleProviderChange = (next: AiProvider) => {
     setProvider(next);
     const isDefaultModel =
-      model === AI_PROVIDER_DEFAULT_MODEL.openai ||
-      model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
-      model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
-      model.trim() === '';
+      Object.values(AI_PROVIDER_DEFAULT_MODEL).includes(model) || model.trim() === '';
     if (isDefaultModel) setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
+  };
+
+  // A stored embeddings key belongs to one provider, so switching
+  // provider empties the field: the admin enters the other provider's
+  // key, or saves it empty to turn semantic search off.
+  const handleEmbeddingsProviderChange = (next: EmbeddingsProvider) => {
+    if (next === embeddingsProvider) return;
+    setEmbeddingsProvider(next);
+    if (hasStoredEmbeddingsKey || embeddingsKeyEdited) {
+      setEmbeddingsKey('');
+      setEmbeddingsKeyEdited(true);
+    }
   };
 
   const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
@@ -152,9 +179,11 @@ export function AiConfig() {
     base_url: provider === 'openai_compatible' ? baseUrl.trim() : null,
     api_key: keyPayload(),
     embeddings_api_key: embeddingsKeyPayload(),
+    embeddings_provider: embeddingsProvider,
     system_prompt: systemPrompt.trim() || null,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
+    transcribe_voice_notes: transcribeVoiceNotes,
     auto_reply_max_per_conversation: maxPerConversation,
     handoff_agent_id: handoffAgentId || null,
   });
@@ -206,6 +235,12 @@ export function AiConfig() {
       if (res.ok) {
         invalidateAiAccountStatus();
         toast.success(t('saveSuccess'));
+        // Vectors from the previous embeddings model no longer match
+        // queries; prompt for a Reindex when a new key was saved for the
+        // other provider.
+        if (embeddingsProvider !== savedEmbeddingsProvider && embeddingsKey.trim()) {
+          toast.info(t('embeddingsProviderChangedReindex'));
+        }
         await fetchConfig();
       } else {
         toast.error(data.error ?? t('saveFailed'));
@@ -232,8 +267,11 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(false);
         setEmbeddingsKey('');
         setEmbeddingsKeyEdited(false);
+        setEmbeddingsProvider('openai');
+        setSavedEmbeddingsProvider('openai');
         setIsActive(false);
         setAutoReplyEnabled(false);
+        setTranscribeVoiceNotes(true);
         setSystemPrompt('');
         setHandoffAgentId('');
       } else {
@@ -291,13 +329,21 @@ export function AiConfig() {
                   disabled={disabled}
                 >
                   <SelectTrigger>
-                    <SelectValue />
+                    {/* Base UI shows the raw value unless given a label. */}
+                    <SelectValue>
+                      {(v: AiProvider) =>
+                        v === 'openai_compatible' ? t('providerOpenAiCompatible') : PROVIDER_LABEL[v]
+                      }
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="openai">{PROVIDER_LABEL.openai}</SelectItem>
                     <SelectItem value="anthropic">
                       {PROVIDER_LABEL.anthropic}
                     </SelectItem>
+                    <SelectItem value="deepseek">{PROVIDER_LABEL.deepseek}</SelectItem>
+                    <SelectItem value="gemini">{PROVIDER_LABEL.gemini}</SelectItem>
+                    <SelectItem value="openrouter">{PROVIDER_LABEL.openrouter}</SelectItem>
                     <SelectItem value="openai_compatible">
                       {t('providerOpenAiCompatible')}
                     </SelectItem>
@@ -389,29 +435,54 @@ export function AiConfig() {
                   {t('optionalSemanticSearch')}
                 </span>
               </Label>
-              <Input
-                id="ai-embeddings-key"
-                type="password"
-                value={embeddingsKey}
-                onChange={(e) => {
-                  setEmbeddingsKey(e.target.value);
-                  setEmbeddingsKeyEdited(true);
-                }}
-                onFocus={() => {
-                  if (!embeddingsKeyEdited && hasStoredEmbeddingsKey) {
-                    setEmbeddingsKey('');
+              <div className="flex gap-2">
+                <Select
+                  value={embeddingsProvider}
+                  onValueChange={(v) => handleEmbeddingsProviderChange(v as EmbeddingsProvider)}
+                  disabled={disabled}
+                >
+                  <SelectTrigger className="w-44" aria-label={t('embeddingsProvider')}>
+                    <SelectValue>{(v: EmbeddingsProvider) => PROVIDER_LABEL[v]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="openai">{PROVIDER_LABEL.openai}</SelectItem>
+                    <SelectItem value="gemini">{PROVIDER_LABEL.gemini}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  id="ai-embeddings-key"
+                  className="flex-1"
+                  type="password"
+                  value={embeddingsKey}
+                  onChange={(e) => {
+                    setEmbeddingsKey(e.target.value);
                     setEmbeddingsKeyEdited(true);
-                  }
-                }}
-                placeholder="sk-... (OpenAI)"
-                disabled={disabled}
-                autoComplete="off"
-              />
+                  }}
+                  onFocus={() => {
+                    if (!embeddingsKeyEdited && hasStoredEmbeddingsKey) {
+                      setEmbeddingsKey('');
+                      setEmbeddingsKeyEdited(true);
+                    }
+                  }}
+                  placeholder={KEY_PLACEHOLDER[embeddingsProvider]}
+                  disabled={disabled}
+                  autoComplete="off"
+                />
+              </div>
               <p className="text-xs text-muted-foreground">
-                {t('embeddingsHint', {
-                  sameKeyText: provider === 'openai' ? t('sameKeyText') : '',
+                {t(embeddingsProvider === 'gemini' ? 'embeddingsHintGemini' : 'embeddingsHint', {
+                  sameKeyText: provider === embeddingsProvider ? t('sameKeyText') : '',
                 })}
               </p>
+              {embeddingsProvider !== savedEmbeddingsProvider && hasStoredEmbeddingsKey && (
+                <p className="text-xs text-muted-foreground">{t('embeddingsProviderSwitchHint')}</p>
+              )}
+              {provider === 'deepseek' && (
+                <p className="text-xs text-muted-foreground">{t('deepseekNoEmbeddings')}</p>
+              )}
+              {provider === 'openrouter' && (
+                <p className="text-xs text-muted-foreground">{t('openrouterNoEmbeddings')}</p>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -468,6 +539,24 @@ export function AiConfig() {
               />
             </div>
 
+            <div className="flex items-center justify-between gap-4 rounded-md border border-border p-3">
+              <div>
+                <p className="text-sm font-medium text-foreground">
+                  {t('transcribeVoiceNotes')}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {providerSupportsAudio(provider)
+                    ? t('transcribeVoiceNotesDesc')
+                    : t('transcribeVoiceNotesUnsupported')}
+                </p>
+              </div>
+              <Switch
+                checked={transcribeVoiceNotes && providerSupportsAudio(provider)}
+                onCheckedChange={setTranscribeVoiceNotes}
+                disabled={disabled || !providerSupportsAudio(provider)}
+              />
+            </div>
+
             <div className="flex items-center justify-between gap-4">
               <div>
                 <Label htmlFor="ai-max">{t('maxAutoReplies')}</Label>
@@ -504,7 +593,12 @@ export function AiConfig() {
                 disabled={disabled || !autoReplyEnabled}
               >
                 <SelectTrigger id="ai-handoff">
-                  <SelectValue />
+                  <SelectValue>
+                    {(v: string) => {
+                      const member = members.find((m) => m.user_id === v);
+                      return member ? memberLabel(member) : t('handoffQueue');
+                    }}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={HANDOFF_QUEUE}>
@@ -530,6 +624,8 @@ export function AiConfig() {
               : hasStoredEmbeddingsKey
           }
         />
+
+        <AiWebsiteSourcesCard accountId={accountId} canEdit={canEdit} />
 
         <div className="flex items-center justify-between">
           {configured ? (

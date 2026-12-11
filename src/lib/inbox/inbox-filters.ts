@@ -1,4 +1,4 @@
-import type { Conversation, ConversationStatus } from "@/types";
+import type { Conversation, ConversationStatus, WhatsAppChannel } from "@/types";
 
 export const INBOX_FILTERS = [
   "all",
@@ -13,11 +13,27 @@ export const INBOX_FILTERS = [
 
 export type InboxFilter = (typeof INBOX_FILTERS)[number];
 
+/** Filters that only mean something under Meta's 24h customer-service window. */
+const WINDOW_FILTERS: readonly InboxFilter[] = ["expiring"];
+
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const EXPIRING_WITHIN_MS = 2 * 60 * 60 * 1000;
 
-export function parseInboxFilter(raw: string | null | undefined): InboxFilter {
-  return (INBOX_FILTERS as readonly string[]).includes(raw ?? "")
+/**
+ * Filters offered for the account's channel. OpenWA numbers have no 24h
+ * window (spec 5.6), so the window filters are hidden there.
+ */
+export function inboxFiltersFor(channel: WhatsAppChannel): readonly InboxFilter[] {
+  return channel === "openwa"
+    ? INBOX_FILTERS.filter((f) => !WINDOW_FILTERS.includes(f))
+    : INBOX_FILTERS;
+}
+
+export function parseInboxFilter(
+  raw: string | null | undefined,
+  channel: WhatsAppChannel = "meta",
+): InboxFilter {
+  return (inboxFiltersFor(channel) as readonly string[]).includes(raw ?? "")
     ? (raw as InboxFilter)
     : "all";
 }
