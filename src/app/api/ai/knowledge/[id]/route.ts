@@ -23,7 +23,7 @@ export async function GET(_request: Request, { params }: Params) {
     const { id } = await params
     const { data, error } = await supabase
       .from('ai_knowledge_documents')
-      .select('id, title, content, updated_at')
+      .select('id, title, content, updated_at, source, source_url, last_synced_at, sync_status')
       .eq('account_id', accountId)
       .eq('id', id)
       .maybeSingle()
@@ -71,6 +71,8 @@ export async function PATCH(request: Request, { params }: Params) {
       .update(update)
       .eq('account_id', accountId)
       .eq('id', id)
+      // Website pages are read-only: the sync owns them.
+      .eq('source', 'manual')
       .select('id')
       .maybeSingle()
     if (error) {
@@ -144,6 +146,8 @@ export async function DELETE(_request: Request, { params }: Params) {
       .delete()
       .eq('account_id', accountId)
       .eq('id', id)
+      // Website pages are removed by the sync or by excluding them, not here.
+      .eq('source', 'manual')
     if (error) {
       console.error('[ai/knowledge/[id] DELETE] error:', error)
       return NextResponse.json({ error: t('ai.knowledge.deleteDocFailed') }, { status: 500 })

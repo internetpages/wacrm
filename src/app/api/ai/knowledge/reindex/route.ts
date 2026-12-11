@@ -26,7 +26,7 @@ export async function POST() {
 
     const { data: docs, error } = await supabase
       .from('ai_knowledge_documents')
-      .select('id, content')
+      .select('id, content, source')
       .eq('account_id', accountId)
     if (error) {
       console.error('[ai/knowledge/reindex] fetch error:', error)
@@ -68,6 +68,7 @@ export async function POST() {
           { embeddingsApiKey, embeddingsProvider },
           doc.id,
           doc.content,
+          { website: doc.source === 'website' },
         )
         reindexed += 1
         if (result.keywordOnly) {

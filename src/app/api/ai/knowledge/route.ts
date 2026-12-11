@@ -22,8 +22,11 @@ export async function GET() {
     const { supabase, accountId } = await getCurrentAccount()
     const { data, error } = await supabase
       .from('ai_knowledge_documents')
-      .select('id, title, updated_at')
+      .select('id, title, updated_at, source, source_url, sync_status')
       .eq('account_id', accountId)
+      // The knowledge list shows manual documents; synced pages are
+      // listed under their website source.
+      .eq('source', 'manual')
       .order('updated_at', { ascending: false })
     if (error) {
       console.error('[ai/knowledge GET] error:', error)
