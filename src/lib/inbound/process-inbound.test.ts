@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   resumeAwaitingReply: vi.fn(),
   runAutomationsForTrigger: vi.fn(),
   dispatchInboundToAiReply: vi.fn(),
+  transcribeVoiceNote: vi.fn(),
   dispatchWebhookEvent: vi.fn(),
   flagBroadcastReply: vi.fn(),
 }))
@@ -224,6 +225,9 @@ vi.mock('@/lib/flows/engine', () => ({
 vi.mock('@/lib/ai/auto-reply', () => ({
   dispatchInboundToAiReply: h.dispatchInboundToAiReply,
 }))
+vi.mock('@/lib/ai/voice-note', () => ({
+  transcribeVoiceNote: h.transcribeVoiceNote,
+}))
 vi.mock('@/lib/webhooks/deliver', () => ({
   dispatchWebhookEvent: h.dispatchWebhookEvent,
 }))
@@ -275,6 +279,7 @@ beforeEach(() => {
   h.resumeAwaitingReply.mockResolvedValue(false)
   h.runAutomationsForTrigger.mockResolvedValue(undefined)
   h.dispatchInboundToAiReply.mockResolvedValue(undefined)
+  h.transcribeVoiceNote.mockResolvedValue({ status: null, transcript: null })
   h.dispatchWebhookEvent.mockResolvedValue(undefined)
   h.flagBroadcastReply.mockResolvedValue(undefined)
 })
@@ -462,6 +467,51 @@ describe('processInbound: AI auto-reply dispatch', () => {
     expect(h.dispatchInboundToAiReply).toHaveBeenCalledWith(
       expect.objectContaining({ inboundKind: 'voice' }),
     )
+  })
+
+  it('transcribes a voice note and dispatches it as text when a transcript comes back', async () => {
+    h.transcribeVoiceNote.mockResolvedValue({ status: 'done', transcript: 'price kya hai?' })
+    await processInbound(
+      inbound({
+        messageType: 'audio',
+        content: {
+          ...TEXT,
+          contentText: null,
+          mediaUrl: 'https://db.example.co/storage/v1/object/public/chat-media/x.ogg',
+          mediaType: 'audio/ogg',
+        },
+      }),
+      CTX,
+    )
+    expect(h.transcribeVoiceNote).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        mediaUrl: 'https://db.example.co/storage/v1/object/public/chat-media/x.ogg',
+        mediaType: 'audio/ogg',
+      }),
+    )
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledWith(
+      expect.objectContaining({ inboundKind: 'text' }),
+    )
+  })
+
+  it('keeps the "please type" fallback when transcription fails', async () => {
+    h.transcribeVoiceNote.mockResolvedValue({ status: 'failed', transcript: null })
+    await processInbound(
+      inbound({
+        messageType: 'audio',
+        content: { ...TEXT, contentText: null, mediaType: 'audio/ogg' },
+      }),
+      CTX,
+    )
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledWith(
+      expect.objectContaining({ inboundKind: 'voice' }),
+    )
+  })
+
+  it('does not try to transcribe a text message', async () => {
+    await processInbound(inbound(), CTX)
+    expect(h.transcribeVoiceNote).not.toHaveBeenCalled()
   })
 
   it('does not dispatch an image with no caption', async () => {

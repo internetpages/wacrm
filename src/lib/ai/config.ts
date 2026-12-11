@@ -19,10 +19,11 @@ interface AiConfigRow {
   handoff_agent_id: string | null
   embeddings_api_key: string | null
   embeddings_provider: string | null
+  transcribe_voice_notes: boolean | null
 }
 
 const CONFIG_COLUMNS =
-  'provider, model, base_url, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key, embeddings_provider'
+  'provider, model, base_url, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key, embeddings_provider, transcribe_voice_notes'
 
 /**
  * Load and decrypt the account's AI config for *use* (draft or
@@ -88,6 +89,8 @@ export async function loadAiConfig(
     handoffAgentId: row.handoff_agent_id,
     embeddingsApiKey,
     embeddingsProvider: toEmbeddingsProvider(row.embeddings_provider),
+    // Rows written before migration 068 have no value: the default is on.
+    transcribeVoiceNotes: row.transcribe_voice_notes !== false,
   }
 }
 

@@ -37,6 +37,10 @@ export const HANDOFF_SENTINEL = '[[HANDOFF]]'
 export const VOICE_NOTE_REPLY =
   "Sorry, I can't listen to voice notes. Could you type your question instead?"
 
+/** Prefix the bot sees in front of a voice-note transcript, so it knows
+ *  the customer spoke rather than typed (see `buildConversationContext`). */
+export const VOICE_NOTE_PREFIX = '[Voice note]'
+
 /** Cap on generated reply length — keeps WhatsApp replies short and
  *  bounds token spend on the caller's own key. */
 export const MAX_OUTPUT_TOKENS = 1024

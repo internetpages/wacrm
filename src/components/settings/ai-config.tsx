@@ -27,7 +27,7 @@ import {
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
 import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
-import type { AiProvider, EmbeddingsProvider } from '@/lib/ai/types';
+import { providerSupportsAudio, type AiProvider, type EmbeddingsProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import { useTranslations } from 'next-intl';
@@ -84,6 +84,8 @@ export function AiConfig() {
   const [systemPrompt, setSystemPrompt] = useState('');
   const [isActive, setIsActive] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
+  // Voice-note transcription (migration 068): on by default.
+  const [transcribeVoiceNotes, setTranscribeVoiceNotes] = useState(true);
   const [maxPerConversation, setMaxPerConversation] = useState(3);
   // Empty string = leave unassigned (shared queue).
   const [handoffAgentId, setHandoffAgentId] = useState('');
@@ -112,6 +114,7 @@ export function AiConfig() {
         setSystemPrompt(data.system_prompt ?? '');
         setIsActive(data.is_active);
         setAutoReplyEnabled(data.auto_reply_enabled);
+        setTranscribeVoiceNotes(data.transcribe_voice_notes !== false);
         setMaxPerConversation(data.auto_reply_max_per_conversation ?? 3);
         setHandoffAgentId(data.handoff_agent_id ?? '');
         setHasStoredKey(Boolean(data.has_key));
@@ -179,6 +182,7 @@ export function AiConfig() {
     system_prompt: systemPrompt.trim() || null,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
+    transcribe_voice_notes: transcribeVoiceNotes,
     auto_reply_max_per_conversation: maxPerConversation,
     handoff_agent_id: handoffAgentId || null,
   });
@@ -266,6 +270,7 @@ export function AiConfig() {
         setSavedEmbeddingsProvider('openai');
         setIsActive(false);
         setAutoReplyEnabled(false);
+        setTranscribeVoiceNotes(true);
         setSystemPrompt('');
         setHandoffAgentId('');
       } else {
@@ -530,6 +535,24 @@ export function AiConfig() {
                 checked={autoReplyEnabled}
                 onCheckedChange={setAutoReplyEnabled}
                 disabled={disabled || !isActive}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-md border border-border p-3">
+              <div>
+                <p className="text-sm font-medium text-foreground">
+                  {t('transcribeVoiceNotes')}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {providerSupportsAudio(provider)
+                    ? t('transcribeVoiceNotesDesc')
+                    : t('transcribeVoiceNotesUnsupported')}
+                </p>
+              </div>
+              <Switch
+                checked={transcribeVoiceNotes && providerSupportsAudio(provider)}
+                onCheckedChange={setTranscribeVoiceNotes}
+                disabled={disabled || !providerSupportsAudio(provider)}
               />
             </div>
 

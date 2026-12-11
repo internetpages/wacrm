@@ -249,6 +249,11 @@ export interface Message {
    * Null on every row written before migration 039.
    */
   media_type?: string | null;
+  /** Voice-note transcript (audio only, migration 068). */
+  transcript?: string | null;
+  /** Where transcription stands: pending, done, failed, skipped or
+   *  unsupported. Null when it never ran. */
+  transcript_status?: string | null;
   template_name?: string;
   message_id?: string;
   status: MessageStatus;

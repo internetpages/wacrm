@@ -16,7 +16,7 @@ const DEFAULT_WINDOW_DAYS = 30
 
 interface UsageRow {
   created_at: string
-  mode: 'auto_reply' | 'draft'
+  mode: 'auto_reply' | 'draft' | 'transcription'
   provider: string
   model: string
   prompt_tokens: number
@@ -87,6 +87,7 @@ export async function GET(request: Request) {
     const byMode = {
       auto_reply: { calls: 0, tokens: 0 },
       draft: { calls: 0, tokens: 0 },
+      transcription: { calls: 0, tokens: 0 },
     }
     const modelMap = new Map<
       string,
@@ -105,9 +106,13 @@ export async function GET(request: Request) {
       completionTokens += r.completion_tokens
       totalTokens += r.total_tokens
 
-      // `mode` is DB-CHECK-constrained to these two values.
-      byMode[r.mode].calls += 1
-      byMode[r.mode].tokens += r.total_tokens
+      // `mode` is DB-CHECK-constrained to these values (068 added
+      // 'transcription'); guard anyway so an unknown one can't throw.
+      const modeBucket = byMode[r.mode]
+      if (modeBucket) {
+        modeBucket.calls += 1
+        modeBucket.tokens += r.total_tokens
+      }
 
       const mk = `${r.provider}:${r.model}`
       const m =

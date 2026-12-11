@@ -83,6 +83,7 @@ function aiConfig(): AiConfig {
     handoffAgentId: null,
     embeddingsApiKey: null,
     embeddingsProvider: 'openai',
+    transcribeVoiceNotes: true,
   }
 }
 

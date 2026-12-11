@@ -233,15 +233,27 @@ export function MediaAudioBubble({
 }) {
   const { downloading, download } = useMediaDownload(message, t);
 
+  const transcript = message.transcript?.trim();
+
   return (
-    <div className="flex items-center gap-2">
-      <audio src={message.media_url} controls className="max-w-60" />
-      <MediaActionButton
-        icon={Download}
-        label={t("download")}
-        onClick={download}
-        busy={downloading}
-      />
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <audio src={message.media_url} controls className="max-w-60" />
+        <MediaActionButton
+          icon={Download}
+          label={t("download")}
+          onClick={download}
+          busy={downloading}
+        />
+      </div>
+      {transcript ? (
+        <div className="max-w-72 text-xs">
+          <p className="font-medium opacity-70">{t("transcript")}</p>
+          <p className="whitespace-pre-wrap break-words">{transcript}</p>
+        </div>
+      ) : message.transcript_status === "pending" ? (
+        <p className="text-xs italic opacity-70">{t("transcribing")}</p>
+      ) : null}
     </div>
   );
 }

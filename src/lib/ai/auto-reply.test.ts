@@ -110,6 +110,7 @@ function aiConfig(overrides: Partial<AiConfig> = {}): AiConfig {
     handoffAgentId: null,
     embeddingsApiKey: null,
     embeddingsProvider: 'openai',
+    transcribeVoiceNotes: true,
     ...overrides,
   }
 }

@@ -66,6 +66,10 @@ the better pick: [wacrm vs Kommo](https://wacrm.tech/blog/wacrm-vs-kommo) ·
 - **No-code automations** — triggers on inbound messages, new
   contacts, keywords, or schedule; conditional branches, waits,
   tags, webhooks. Visual builder.
+- **Voice notes** — with a Gemini or OpenAI key, inbound voice notes are
+  transcribed (Urdu, Punjabi, English, mixed), shown in the inbox and
+  answered by the bot; over 5 minutes or 10 MB, or on failure, the bot asks
+  the customer to type.
 - **AI reply assistant** — bring your own OpenAI, Anthropic, DeepSeek, Gemini or OpenRouter key
   (stored encrypted; no per-seat AI fee, your data stays yours).
   One-click AI-drafted replies in the inbox, plus an optional

@@ -28,8 +28,11 @@ interface DispatchArgs {
    *  a typing indicator (which also marks it read) is shown while the
    *  reply is generated. Optional so older callers keep working. */
   inboundMessageId?: string
-  /** What arrived. `voice` (an audio message) gets the fixed
-   *  `VOICE_NOTE_REPLY` asking the customer to type, with no LLM call.
+  /** What arrived. `voice` is a voice note that could not be
+   *  transcribed (provider without audio, toggle off, too long/big,
+   *  failure or no speech): it gets the fixed `VOICE_NOTE_REPLY` asking
+   *  the customer to type, with no LLM call. A transcribed voice note
+   *  arrives as `text` — its transcript is already on the message row.
    *  Defaults to `text`. */
   inboundKind?: 'text' | 'voice'
 }
@@ -125,8 +128,8 @@ export async function dispatchInboundToAiReply(
     }
 
     if (inboundKind === 'voice') {
-      // The bot can't listen to audio. Rather than go silent, ask the
-      // customer to type: no LLM call, no usage row, but the same
+      // This voice note has no transcript (see `transcribeVoiceNote`).
+      // Rather than go silent, ask the customer to type: no LLM call, no usage row, but the same
       // newer-inbound check and reply-slot claim as a generated reply,
       // so a run of voice notes can't spend more than the cap.
       await claimSlotAndSend(db, {

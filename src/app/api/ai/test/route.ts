@@ -102,6 +102,7 @@ export async function POST(request: Request) {
         handoffAgentId: null,
         embeddingsApiKey: null,
         embeddingsProvider: 'openai',
+        transcribeVoiceNotes: true,
       })
     } catch (err) {
       if (err instanceof AiError) {

@@ -22,6 +22,7 @@ import { claimFirstInboundMessage } from '@/lib/conversations/first-inbound'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import { transcribeVoiceNote } from '@/lib/ai/voice-note'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import { flagBroadcastReply } from '@/lib/whatsapp/broadcast-recipient-webhook'
 import type {
@@ -386,8 +387,23 @@ export async function processInbound(
   // the account has enabled it. Awaited inside `after()` (same reason as
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
   // eligibility gates + try/catch and never throws. A voice note (audio)
-  // has no text to answer; the bot replies asking the customer to type.
+  // is first transcribed with the account's AI key (when the provider
+  // has an audio API and the Setup toggle is on); the transcript is saved
+  // on the message and the bot answers it as text. Without a transcript
+  // the bot replies asking the customer to type. This whole block runs
+  // after the webhook has answered, so the inbox never waits on it.
   const isVoiceNote = contentType === 'audio'
+  let voiceTranscript: string | null = null
+  if (isVoiceNote && insertedRows[0]?.id) {
+    const outcome = await transcribeVoiceNote(supabaseAdmin(), {
+      accountId,
+      conversationId: conversation.id,
+      messageRowId: insertedRows[0].id,
+      mediaUrl: mediaUrl ?? null,
+      mediaType: mediaType ?? null,
+    })
+    voiceTranscript = outcome.transcript
+  }
   if (
     !contentConsumed &&
     !interactiveReplyId &&
@@ -401,7 +417,8 @@ export async function processInbound(
       // Lets the bot show "typing…" (and mark the message read) while
       // the reply is generated.
       inboundMessageId: msg.externalId,
-      inboundKind: isVoiceNote && !inboundText.trim() ? 'voice' : 'text',
+      inboundKind:
+        isVoiceNote && !inboundText.trim() && !voiceTranscript ? 'voice' : 'text',
     })
   }
 
